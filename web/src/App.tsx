@@ -4,7 +4,8 @@ import { CurveEditor } from './components/CurveEditor';
 import { FanProfilePanel } from './components/FanProfilePanel';
 import { ModeControlPanel } from './components/ModeControlPanel';
 import { RgbSettingsPanel } from './components/RgbSettingsPanel';
-import type { CalibrationStatus, FanModeId, FanState } from './types/fan';
+import { TimerPanel } from './components/TimerPanel';
+import type { CalibrationStatus, FanModeId, FanState, TimerConfig } from './types/fan';
 
 const INITIAL_STATE: FanState = {
   on: true,
@@ -35,6 +36,19 @@ const INITIAL_STATE: FanState = {
     col: '#00B4FF',
     mcols: ['#00B4FF', '#10B981', '#F59E0B', '#A855F7'],
   },
+  rtc: {
+    ext: true,
+    synced: false,
+    temp: 25.5,
+  },
+  timer: {
+    offMin: 0,
+    wakeMode: 'none',
+    wakeMin: 0,
+    wakeAt: '07:30',
+    repeat: false,
+    standbyBle: true,
+  },
   name: 'SmartFan-BLE',
 };
 
@@ -53,6 +67,10 @@ export function App() {
     setState((prev) => ({ ...prev, m: mode, g: 1 }));
   };
 
+  const handleUpdateTimer = (nextTimer: TimerConfig) => {
+    setState((prev) => ({ ...prev, timer: nextTimer }));
+  };
+
   return (
     <main>
       <ConnectionHeader
@@ -60,7 +78,7 @@ export function App() {
         connected={false}
         telemetry={{ out: 40, pwm: 52, rpm: 960, stall: false }}
         onConnect={() => {
-          // TODO: Connect via BleFanClient
+          // TODO: Connect via BleFanClient & send {"cmd":"time",...} after sync
         }}
       />
       <ModeControlPanel
@@ -78,6 +96,11 @@ export function App() {
         ]}
       />
       <RgbSettingsPanel led={state.led} />
+      <TimerPanel
+        rtc={state.rtc}
+        timer={state.timer}
+        onUpdateTimer={handleUpdateTimer}
+      />
       <FanProfilePanel
         profile={state.fan}
         calibration={INITIAL_CAL}

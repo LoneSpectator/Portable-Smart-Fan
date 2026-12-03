@@ -6,6 +6,8 @@ export type CurvePoint = [number, number];
 
 export type ZeroStopMode = 'pwm0' | 'mosfet';
 
+export type WakeMode = 'none' | 'countdown' | 'clock';
+
 export interface FanProfile {
   preset: string;
   minPwm: number;
@@ -26,6 +28,21 @@ export interface CalibrationStatus {
   rpm: number;
 }
 
+export interface RtcStatus {
+  ext: boolean;
+  synced: boolean;
+  temp: number | null;
+}
+
+export interface TimerConfig {
+  offMin: number;
+  wakeMode: WakeMode;
+  wakeMin: number;
+  wakeAt: string;
+  repeat: boolean;
+  standbyBle: boolean;
+}
+
 export interface LedConfig {
   en: boolean;
   bri: number;
@@ -40,6 +57,8 @@ export interface FanTelemetry {
   pwm: number;    // Mapped hardware PWM duty (%)
   rpm: number;    // Measured 4-wire TACH speed
   stall: boolean; // Blocked-rotor alert flag
+  offRem?: number;
+  temp?: number | null;
 }
 
 export interface FanState {
@@ -48,6 +67,8 @@ export interface FanState {
   g: number;
   fan: FanProfile;
   led: LedConfig;
+  rtc: RtcStatus;
+  timer: TimerConfig;
   name: string;
 }
 
