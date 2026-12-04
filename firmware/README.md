@@ -18,7 +18,7 @@
 - `src/fan_driver.py`：4 线风扇 PWM 映射、MOSFET 开关、TACH 测速与堵转检测骨架
 - `src/calibration.py`：TACH 一键自动标定状态机骨架
 - `src/rtc_clock.py`：外置 `DS3231/DS3232`（含温度读取与硬件闹钟）及内置 RTC 降级驱动骨架
-- `src/rgb_led.py`：WS2812B（板载 `GP16` + 外接 `GP6`）状态指示灯骨架
+- `src/rgb_led.py`：复用 `RP2040-BLE` 板载 `GP16 WS2812B` 状态指示灯骨架
 - `src/ble_uart.py`：`UART1` (`GP20/GP21`) AT 指令配置（含待机广播策略）及 JSON 收发骨架
 - `src/storage.py`：RP2040 Flash 配置持久化骨架
 - `tests/`：宿主机逻辑单元测试目录
