@@ -52,6 +52,38 @@ def bcd_to_int(b):
     return ((b >> 4) * 10) + (b & 0x0F)
 
 
+def int_to_bcd(val):
+    """Convert an integer (0..99) to a single BCD-encoded byte."""
+    return ((val // 10) << 4) | (val % 10)
+
+
+def encode_ds323x_time(dt):
+    """Encode (year, month, day, wday_0_mon, hour, minute, sec) into 7 DS323x 24h BCD bytes."""
+    year, month, day, wday, hour, minute, sec = dt
+    return bytes([
+        int_to_bcd(sec) & 0x7F,
+        int_to_bcd(minute) & 0x7F,
+        int_to_bcd(hour) & 0x3F,      # 24-hour mode (bit 6 = 0)
+        ((wday % 7) + 1) & 0x07,      # DS323x Day register 1..7
+        int_to_bcd(day) & 0x3F,
+        int_to_bcd(month) & 0x1F,
+        int_to_bcd(max(0, year - 2000)) & 0xFF,
+    ])
+
+
+def _needs_time_sync(cur_dt, host_dt):
+    """Return True if RTC year is invalid (<2025) or drifts >2s from host_dt."""
+    if cur_dt[0] < 2025:
+        return True
+    if host_dt is None:
+        return False
+    if tuple(cur_dt[:3]) != tuple(host_dt[:3]):
+        return True
+    cur_sec = cur_dt[4] * 3600 + cur_dt[5] * 60 + cur_dt[6]
+    host_sec = host_dt[4] * 3600 + host_dt[5] * 60 + host_dt[6]
+    return abs(cur_sec - host_sec) > 2
+
+
 def decode_ds323x_regs(time_7b, status_b, temp_2b):
     """Decode DS3231/DS3232 time (0x00..0x06), status (0x0F), and temperature (0x11..0x12)."""
     sec = bcd_to_int(time_7b[0] & 0x7F)
@@ -66,7 +98,8 @@ def decode_ds323x_regs(time_7b, status_b, temp_2b):
             hour = 0
     else:
         hour = bcd_to_int(hour_raw & 0x3F)
-    wday = bcd_to_int(time_7b[3] & 0x07)
+    raw_wday = bcd_to_int(time_7b[3] & 0x07)
+    wday = (raw_wday - 1) % 7 if raw_wday >= 1 else 0
     day = bcd_to_int(time_7b[4] & 0x3F)
     month = bcd_to_int(time_7b[5] & 0x1F)
     year = 2000 + bcd_to_int(time_7b[6])
@@ -369,8 +402,8 @@ def check_ble():
     }
 
 
-def check_rtc():
-    """Scan I2C0 for optional DS3231/DS3232 (0x68) and check internal RTC fallback."""
+def check_rtc(host_dt=None, auto_init=True):
+    """Scan I2C0 for optional DS3231/DS3232 (0x68), auto-init if enabled, and sync internal RTC."""
     from machine import I2C, Pin, RTC
 
     Pin(PIN_RTC_SDA, Pin.IN, Pin.PULL_UP)
@@ -381,18 +414,54 @@ def check_rtc():
 
     if RTC_I2C_ADDR in addrs:
         t7 = i2c.readfrom_mem(RTC_I2C_ADDR, 0x00, 7)
+        ctrl = i2c.readfrom_mem(RTC_I2C_ADDR, 0x0E, 1)[0]
         st = i2c.readfrom_mem(RTC_I2C_ADDR, 0x0F, 1)[0]
         tp = i2c.readfrom_mem(RTC_I2C_ADDR, 0x11, 2)
         dec = decode_ds323x_regs(t7, st, tp)
-        int_val = Pin(PIN_RTC_INT, Pin.IN, Pin.PULL_UP).value()
+
+        need_time = dec["osf"] or _needs_time_sync(dec["datetime"], host_dt)
+        need_regs = ((ctrl & 0x84) != 0x04) or ((st & 0xCB) != 0)
+        initialized_now = False
+
+        if auto_init and (need_time or need_regs):
+            if need_time:
+                if host_dt is not None:
+                    target_dt = tuple(host_dt)
+                elif dec["datetime"][0] >= 2025:
+                    target_dt = dec["datetime"]
+                else:
+                    target_dt = (2026, 1, 1, 3, 0, 0, 0)
+                i2c.writeto_mem(RTC_I2C_ADDR, 0x00, encode_ds323x_time(target_dt))
+            # Enable battery-backed oscillator (~EOSC=0), INTCN=1, disable alarms/32kHz
+            i2c.writeto_mem(RTC_I2C_ADDR, 0x0E, bytes([0x04]))
+            i2c.writeto_mem(RTC_I2C_ADDR, 0x0F, bytes([0x00]))
+            t7 = i2c.readfrom_mem(RTC_I2C_ADDR, 0x00, 7)
+            ctrl = i2c.readfrom_mem(RTC_I2C_ADDR, 0x0E, 1)[0]
+            st = i2c.readfrom_mem(RTC_I2C_ADDR, 0x0F, 1)[0]
+            tp = i2c.readfrom_mem(RTC_I2C_ADDR, 0x11, 2)
+            dec = decode_ds323x_regs(t7, st, tp)
+            initialized_now = True
+
         dt = dec["datetime"]
-        detail = "DS323x(0x68) 正常: {:04d}-{:02d}-{:02d} {:02d}:{:02d}:{:02d}, 温度={:.2f}°C, OSF={}, INT={}".format(
-            dt[0], dt[1], dt[2], dt[4], dt[5], dt[6], dec["temp_c"], int(dec["osf"]), int_val
+        RTC().datetime((dt[0], dt[1], dt[2], dt[3], dt[4], dt[5], dt[6], 0))
+        int_val = Pin(PIN_RTC_INT, Pin.IN, Pin.PULL_UP).value()
+        status = "PASS" if (not dec["osf"] and int_val == 1) else "WARN"
+        if initialized_now and need_time:
+            tag = "已自动初始化并校时"
+        elif initialized_now:
+            tag = "已自动初始化寄存器"
+        else:
+            tag = "已就绪"
+        detail = "DS323x(0x68) {}: {:04d}-{:02d}-{:02d} {:02d}:{:02d}:{:02d}, 温度={:.2f}°C, OSF={}, INT={}".format(
+            tag, dt[0], dt[1], dt[2], dt[4], dt[5], dt[6], dec["temp_c"], int(dec["osf"]), int_val
         )
         return {
-            "status": "PASS",
+            "status": status,
             "detected": True,
+            "initialized": initialized_now,
             "i2c_addrs": hex_addrs,
+            "ctrl_hex": "0x{:02X}".format(ctrl),
+            "status_hex": "0x{:02X}".format(st),
             "datetime": list(dt),
             "temp_c": dec["temp_c"],
             "osf": dec["osf"],
@@ -404,6 +473,7 @@ def check_rtc():
     return {
         "status": "SKIP",
         "detected": False,
+        "initialized": False,
         "i2c_addrs": hex_addrs,
         "datetime": list(internal_dt),
         "detail": "未接入外置 DS3231/DS3232 (0x68)，内置 RTC 可用",
@@ -462,7 +532,10 @@ def check_fan(duties=(0, 35, 70), settle_ms=1200, sample_ms=600):
 
 
 def watch_buttons(duration_s=10):
-    """Interactive SW1/SW2 test printing state transitions and driving GP16 RGB feedback."""
+    """Interactive SW1/SW2 test: SW1(开机键)=红, SW2(模式/档位键)=绿, 双键同按=蓝.
+
+    Pass duration_s=0 or None to run continuously (standalone /main.py mode).
+    """
     import json
     import time
     from machine import Pin
@@ -473,27 +546,30 @@ def watch_buttons(duration_s=10):
     np = neopixel.NeoPixel(Pin(PIN_RGB_ONBOARD, Pin.OUT), 1)
 
     t0 = time.ticks_ms()
-    end_ms = duration_s * 1000
+    forever = (duration_s is None) or (duration_s <= 0)
+    end_ms = 0 if forever else int(duration_s * 1000)
     last = None
     try:
-        while time.ticks_diff(time.ticks_ms(), t0) < end_ms:
+        while forever or (time.ticks_diff(time.ticks_ms(), t0) < end_ms):
             s1 = 1 if sw1.value() == 0 else 0
             s2 = 1 if sw2.value() == 0 else 0
             cur = (s1, s2)
             if cur != last:
                 last = cur
                 if s1 and s2:
-                    np[0] = (48, 0, 48)
+                    color, led = (0, 0, 48), "blue"
                 elif s1:
-                    np[0] = (0, 48, 0)
+                    color, led = (48, 0, 0), "red"
                 elif s2:
-                    np[0] = (0, 0, 48)
+                    color, led = (0, 48, 0), "green"
                 else:
-                    np[0] = (0, 0, 0)
+                    color, led = (0, 0, 0), "off"
+                np[0] = color
                 np.write()
                 ev = {
                     "sw1": bool(s1),
                     "sw2": bool(s2),
+                    "led": led,
                     "t_ms": time.ticks_diff(time.ticks_ms(), t0),
                 }
                 print("BTN_EVENT " + json.dumps(ev))
@@ -503,7 +579,7 @@ def watch_buttons(duration_s=10):
         np.write()
 
 
-def run_all(fan_test=True, rgb_test=True):
+def run_all(fan_test=True, rgb_test=True, host_dt=None, auto_init_rtc=True):
     """Run all hardware checks and return a structured JSON-serializable report."""
     checks = {}
     checks["mcu"] = check_mcu()
@@ -511,7 +587,7 @@ def run_all(fan_test=True, rgb_test=True):
     if rgb_test:
         checks["rgb"] = check_rgb()
     checks["ble"] = check_ble()
-    checks["rtc"] = check_rtc()
+    checks["rtc"] = check_rtc(host_dt=host_dt, auto_init=auto_init_rtc)
     if fan_test:
         checks["fan"] = check_fan()
 

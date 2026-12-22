@@ -17,13 +17,33 @@ class TestHwDiagHelpers(unittest.TestCase):
         self.assertEqual(hw_diag.bcd_to_int(0x59), 59)
         self.assertEqual(hw_diag.bcd_to_int(0x26), 26)
 
+    def test_int_to_bcd_and_roundtrip(self):
+        self.assertEqual(hw_diag.int_to_bcd(0), 0x00)
+        self.assertEqual(hw_diag.int_to_bcd(22), 0x22)
+        self.assertEqual(hw_diag.int_to_bcd(59), 0x59)
+        dt = (2026, 12, 22, 1, 12, 45, 9)  # Tuesday (0=Mon..6=Sun)
+        raw = hw_diag.encode_ds323x_time(dt)
+        self.assertEqual(len(raw), 7)
+        got = hw_diag.decode_ds323x_regs(raw, 0x00, bytes([25, 0x00]))
+        self.assertEqual(got["datetime"], dt)
+        self.assertFalse(got["osf"])
+
+    def test_needs_time_sync(self):
+        host = (2026, 12, 22, 1, 12, 45, 10)
+        self.assertTrue(hw_diag._needs_time_sync((2000, 1, 1, 5, 0, 0, 0), host))
+        self.assertTrue(hw_diag._needs_time_sync((2000, 1, 1, 5, 0, 0, 0), None))
+        self.assertFalse(hw_diag._needs_time_sync((2026, 12, 22, 1, 12, 45, 8), host))
+        self.assertTrue(hw_diag._needs_time_sync((2026, 12, 22, 1, 12, 45, 7), host))
+        self.assertTrue(hw_diag._needs_time_sync((2026, 12, 21, 0, 12, 45, 10), host))
+        self.assertFalse(hw_diag._needs_time_sync((2026, 12, 22, 1, 12, 45, 10), None))
+
     def test_decode_ds323x_regs_positive_and_osf(self):
-        # 2026-12-22 (Tue=2) 14:35:09, OSF=1, temp=+25.25°C
+        # 2026-12-22 (Tue, reg=2 -> wday_0_mon=1) 14:35:09, OSF=1, temp=+25.25°C
         time_7b = bytes([0x09, 0x35, 0x14, 0x02, 0x22, 0x12, 0x26])
         status_b = 0x80
         temp_2b = bytes([25, 0x40])
         got = hw_diag.decode_ds323x_regs(time_7b, status_b, temp_2b)
-        self.assertEqual(got["datetime"], (2026, 12, 22, 2, 14, 35, 9))
+        self.assertEqual(got["datetime"], (2026, 12, 22, 1, 14, 35, 9))
         self.assertTrue(got["osf"])
         self.assertEqual(got["temp_c"], 25.25)
 

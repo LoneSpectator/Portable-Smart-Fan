@@ -126,15 +126,21 @@ def exec_raw(
     stream_prefix: str | None = None,
 ) -> str:
     payload = code.encode("utf-8") + b"\x04"
-    # Write in small chunks so USB CDC buffer stays responsive
+    # Write in small chunks so USB CDC buffer stays responsive under O_NONBLOCK
     view = memoryview(payload)
     offset = 0
+    write_deadline = time.monotonic() + max(5.0, timeout_s)
     while offset < len(view):
+        if time.monotonic() > write_deadline:
+            raise TimeoutError("向串口写入脚本超时")
         end = min(offset + 256, len(view))
-        written = os.write(fd, view[offset:end])
-        offset += written
-        if written == 0:
-            time.sleep(0.01)
+        try:
+            written = os.write(fd, view[offset:end])
+            offset += written
+            if written == 0:
+                time.sleep(0.01)
+        except BlockingIOError:
+            select.select([], [fd], [], 0.05)
 
     header = _read_until(fd, b"OK", timeout_s=5.0)
     ok_idx = header.index(b"OK")
@@ -173,8 +179,14 @@ def exec_raw(
     return stdout
 
 
-def install_file(fd: int, local_path: Path, remote_path: str) -> int:
-    raw = local_path.read_bytes()
+BOOT_MAIN_PY = (
+    '"""Hardware bring-up standalone button -> RGB responder (SW1=Red, SW2=Green, Both=Blue)."""\n'
+    "import hw_diag\n"
+    "hw_diag.watch_buttons(0)\n"
+)
+
+
+def install_bytes(fd: int, raw: bytes, remote_path: str) -> int:
     b64 = base64.b64encode(raw).decode("ascii")
     exec_raw(
         fd,
@@ -194,6 +206,10 @@ def install_file(fd: int, local_path: Path, remote_path: str) -> int:
     if remote_size != len(raw):
         raise RuntimeError(f"写入 {remote_path} 长度不匹配: local={len(raw)} remote={remote_size}")
     return remote_size
+
+
+def install_file(fd: int, local_path: Path, remote_path: str) -> int:
+    return install_bytes(fd, local_path.read_bytes(), remote_path)
 
 
 def print_report(port: str, report: dict) -> None:
@@ -218,34 +234,51 @@ def main() -> int:
     parser.add_argument("--port", help="指定串口路径（默认自动扫描 /dev/cu.usbmodem* 或 /dev/ttyACM*）")
     parser.add_argument("--no-fan", action="store_true", help="跳过 25kHz PWM / TACH 扫速测试")
     parser.add_argument("--no-rgb", action="store_true", help="跳过 GP16 RGB 闪烁测试")
+    parser.add_argument("--no-rtc-init", action="store_true", help="仅读取 RTC，不自动初始化寄存器或校时")
+    parser.add_argument("--no-boot-loop", action="store_true", help="配合 --install 使用：不写入上电常驻按键亮灯 /main.py")
     parser.add_argument("--buttons", type=int, metavar="SEC", help="进入交互式按键监控模式（秒）")
-    parser.add_argument("--install", action="store_true", help="将 config.py 与 hw_diag.py 写入主控 Flash")
+    parser.add_argument("--install", action="store_true", help="将 config.py、hw_diag.py 与常驻按键测试 /main.py 写入主控 Flash")
     parser.add_argument("--json", action="store_true", help="输出原始 JSON 诊断报告")
     args = parser.parse_args()
 
     port = find_serial_port(args.port)
     fd = open_raw_serial(port)
+    soft_reset_on_exit = False
     try:
         enter_raw_repl(fd)
 
         if args.install:
             c_sz = install_file(fd, CONFIG_PY, "/config.py")
             d_sz = install_file(fd, HW_DIAG_PY, "/hw_diag.py")
+            msg = f"已写入主控 Flash: /config.py ({c_sz} B), /hw_diag.py ({d_sz} B)"
+            if not args.no_boot_loop:
+                m_sz = install_bytes(fd, BOOT_MAIN_PY.encode("utf-8"), "/main.py")
+                msg += f", /main.py ({m_sz} B)"
+                soft_reset_on_exit = True
             exec_raw(
                 fd,
                 "import sys\nsys.modules.pop('config', None)\nsys.modules.pop('hw_diag', None)\nimport config, hw_diag; print('INSTALL_OK')\n",
                 timeout_s=5.0,
             )
             if not args.json:
-                print(f"已写入主控 Flash: /config.py ({c_sz} B), /hw_diag.py ({d_sz} B)")
+                print(msg)
         else:
             # Load hw_diag source into RAM without touching Flash
             diag_src = HW_DIAG_PY.read_text(encoding="utf-8")
             exec_raw(fd, diag_src + "\n", timeout_s=10.0)
+            has_main = exec_raw(
+                fd,
+                "import os\nprint('1' if 'main.py' in os.listdir('/') else '0')\n",
+                timeout_s=5.0,
+            ).strip()
+            soft_reset_on_exit = (has_main == "1")
 
         if args.buttons is not None:
             if not args.json:
-                print(f"正在监控 SW1(GP7) / SW2(GP8) {args.buttons} 秒，请按按键（伴随 GP16 灯光反馈）...", flush=True)
+                print(
+                    f"正在监控 SW1(开机键)=红灯, SW2(模式/档位键)=绿灯, 双键同按=蓝灯（共 {args.buttons} 秒）...",
+                    flush=True,
+                )
             prefix = "hw_diag." if args.install else ""
             exec_raw(
                 fd,
@@ -258,10 +291,13 @@ def main() -> int:
         prefix = "hw_diag." if args.install else ""
         fan_flag = "False" if args.no_fan else "True"
         rgb_flag = "False" if args.no_rgb else "True"
+        rtc_init_flag = "False" if args.no_rtc_init else "True"
+        lt = time.localtime()
+        host_dt = (lt.tm_year, lt.tm_mon, lt.tm_mday, lt.tm_wday, lt.tm_hour, lt.tm_min, lt.tm_sec)
         timeout_s = 15.0 if args.no_fan else 25.0
         out = exec_raw(
             fd,
-            f"import json\nprint('DIAG_JSON:' + json.dumps({prefix}run_all(fan_test={fan_flag}, rgb_test={rgb_flag})))\n",
+            f"import json\nprint('DIAG_JSON:' + json.dumps({prefix}run_all(fan_test={fan_flag}, rgb_test={rgb_flag}, host_dt={host_dt!r}, auto_init_rtc={rtc_init_flag})))\n",
             timeout_s=timeout_s,
         )
         json_line = next((ln for ln in out.splitlines() if ln.startswith("DIAG_JSON:")), None)
@@ -276,6 +312,12 @@ def main() -> int:
         return 0 if report.get("ok") else 1
     finally:
         exit_raw_repl(fd)
+        if soft_reset_on_exit:
+            try:
+                os.write(fd, b"\x04")
+                time.sleep(0.05)
+            except OSError:
+                pass
         os.close(fd)
 
 

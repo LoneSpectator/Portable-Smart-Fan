@@ -36,14 +36,17 @@ python3 firmware/tools/hw_check.py
 # 快速自检（跳过风扇 PWM/TACH 扫速，约 1.5 秒完成）
 python3 firmware/tools/hw_check.py --no-fan
 
-# 交互式检测双实体按键 SW1(GP7) / SW2(GP8) 并联动 GP16 RGB 反馈
+# 交互式检测双实体按键：SW1(开机键)=红灯、SW2(模式/档位键)=绿灯、双键同按=蓝灯
 python3 firmware/tools/hw_check.py --buttons 10
 
-# 将 config.py 与 hw_diag.py 写入主控 Flash（便于脱离脚本直接在 REPL/Thonny 中调用）并执行自检
+# 将 config.py、hw_diag.py 与常驻按键亮灯测试 /main.py 写入主控 Flash（上电即用）并执行自检
 python3 firmware/tools/hw_check.py --install
 ```
 
+- 检测到外置 `DS3231/DS3232 (0x68)` 后会自动初始化寄存器（`0x0E=0x04` 开启备用晶振与 `INTCN=1`、`0x0F=0x00` 清除 `OSF` 与闹钟标志），并在 `OSF=1`、年份无效或误差 `>2s` 时按宿主机当前时间自动校时（加 `--no-rtc-init` 可只读不写）。
+- `--install` 会额外写入最小 `/main.py`（加 `--no-boot-loop` 可跳过），上电后随时按下 `SW1` 亮红灯、`SW2` 亮绿灯、双键同按亮蓝灯。
+
 ### 各阶段预期结果
 1. **裸 `RP2040-BLE` 核心板（仅 USB）**：`mcu`、`pins`（`bare_rp2040_ble`）、`rgb`、`ble` 为 `PASS`；`rtc`、`fan` 为 `SKIP`。
-2. **已焊接载板（仅 USB，未接 12V/风扇）**：`pins` 自动识别为 `carrier_detected`（检测到 `GP0/GP1/GP5` 外部 `3V3` 上拉；若出现 `partial_pullups` 请检查核心板邮票孔虚焊）；`rtc` 在未插 `DS3232` 模块时为 `SKIP`、插上后应为 `PASS`；`fan` 为 `SKIP`。
-3. **整机组装完成（接通 `+12V` 与 4 线 PWM 风扇）**：`fan` 在 `35%`/`70%` 占空比下应测得 `RPM > 0` 并显示 `PASS`；配合 `--buttons 10` 逐个按下 `SW1`/`SW2` 确认绿/蓝/紫灯反馈与事件打印。
+2. **已焊接载板（仅 USB，未接 12V/风扇）**：`pins` 自动识别为 `carrier_detected`（检测到 `GP0/GP1/GP5` 外部 `3V3` 上拉；若出现 `partial_pullups` 请检查核心板邮票孔虚焊）；`rtc` 在未插 `DS3232` 模块时为 `SKIP`、插上后自动初始化并校时为 `PASS`（`OSF=0, INT=1`）；`fan` 为 `SKIP`。
+3. **整机组装完成（接通 `+12V` 与 4 线 PWM 风扇）**：`fan` 在 `35%`/`70%` 占空比下应测得 `RPM > 0` 并显示 `PASS`；逐个按下 `SW1`/`SW2`/双键确认红/绿/蓝灯反馈。
