@@ -25,6 +25,7 @@ PIN_VBUS_SENSE = 29    # GP29 / ADC3 -> Onboard VBUS/2 voltage divider on RP2040
 
 BLE_BAUD_RATE = 115200
 PWM_FREQ_HZ = 25000
+DEFAULT_BLE_NAME = "SmartFan"
 
 # --- Button Timings (ms) ---
 BTN_DEBOUNCE_MS = 30
@@ -32,17 +33,28 @@ BTN_POWER_LONG_MS = 3000
 BTN_PAIR_LONG_MS = 2500
 BTN_CHORD_WINDOW_MS = 300
 
-# --- Wind Modes & Differentiated Gear Counts ---
-MODE_CONSTANT = 0
-MODE_OSCILLATION = 1
-MODE_SCENE = 2
-MODE_CUSTOM = 3
+# --- Wind Modes & Unified 4-Gear Coefficients ---
+MODE_CONSTANT = 0      # 匀速
+MODE_OSCILLATION = 1   # 摇头
+MODE_NATURAL = 2       # 自然
+MODE_CUSTOM = 3        # 自定义
+
+GEAR_COEFFS = (0.25, 0.50, 0.75, 1.00)
+MODE_HUES_DEG = (215, 145, 36, 275)  # Google Blue, Deep Emerald, Amber Gold, Vivid Purple
+
+MAX_SCHEDULES = 8
+MAX_CURVE_POINTS = 10
+MAX_COUNTDOWN_SEC = 23 * 3600 + 59 * 60  # 23h59m = 86340s
+PAIRING_DURATION_MS = 60000
+LED_SLEEP_HOLD_MS = 10000
+LED_SLEEP_FADE_MS = 500
+LED_CONNECTED_FLASH_MS = 800
 
 MODE_MAX_GEARS = {
-    MODE_CONSTANT: 5,
+    MODE_CONSTANT: 4,
     MODE_OSCILLATION: 4,
-    MODE_SCENE: 4,
-    MODE_CUSTOM: 3,
+    MODE_NATURAL: 4,
+    MODE_CUSTOM: 4,
 }
 
 # --- Reusable Fan Hardware Profiles ---
@@ -51,45 +63,46 @@ FAN_PRESETS = {
         "preset": "noctua_a12x25_g2",
         "minPwm": 20,      # Datasheet: 1-19% undefined; 20-100% linear (360-1800 RPM)
         "maxPwm": 100,
-        "zeroStop": "pwm0",  # Datasheet: 0% duty = stop (MOSFET cuts standby on power-off)
+        "stopCut": False,  # False -> 0% PWM stop; True -> cut 12V MOSFET when logical == 0%
         "kickPct": 35,
         "kickMs": 250,
         "ppr": 2,
         "freq": 25000,
         "pwmInvert": False,
+        "maxRpm": 1800,
         "rpmCurve": [[20, 360], [40, 750], [60, 1100], [80, 1450], [100, 1800]],
     },
     "generic_120_pwm": {
         "preset": "generic_120_pwm",
         "minPwm": 25,
         "maxPwm": 100,
-        "zeroStop": "mosfet",  # Cuts 12V high-side MOSFET when logical speed == 0%
+        "stopCut": True,
         "kickPct": 40,
         "kickMs": 300,
         "ppr": 2,
         "freq": 25000,
         "pwmInvert": False,
+        "maxRpm": 1800,
         "rpmCurve": [],
     },
 }
 
 
 def make_default_state():
-    """Return initial device configuration dictionary."""
-    # TODO: Finalize default presets, curves, and LED mappings during Phase 2 implementation.
+    """Return initial device configuration dictionary aligned with the finalized spec."""
+    fan = dict(FAN_PRESETS["noctua_a12x25_g2"])
+    fan["rpmCurve"] = [list(pt) for pt in fan["rpmCurve"]]
     return {
-        "on": True,
-        "m": MODE_CONSTANT,
-        "gears": {"0": 2, "1": 2, "2": 1, "3": 1},
-        "fan": dict(FAN_PRESETS["noctua_a12x25_g2"]),
-        "led": {"en": True, "bri": 80, "fx": "solid", "ovr": False, "col": "#00B4FF"},
-        "timer": {
-            "offMin": 0,
-            "wakeMode": "none",  # "none" | "countdown" | "clock"
-            "wakeMin": 0,
-            "wakeAt": "07:30",
-            "repeat": False,
-            "standbyBle": True,  # Default ON during standby; configurable from Web UI
-        },
-        "name": "SmartFan-BLE",
+        "on": False,                     # Cold boot always defaults to OFF / Standby
+        "m": MODE_CONSTANT,              # 0: 匀速, 1: 摇头, 2: 自然, 3: 自定义
+        "gears": [2, 2, 2, 1],           # 1-indexed gear/slot per mode (1..4)
+        "stepless": [False, False, False],  # Stepless override flags for modes 0..2
+        "speeds": [50, 50, 50],          # Stepless percent (1..100) for modes 0..2
+        "oscPer": 6,                     # Oscillation period in seconds (3..12)
+        "ledMode": "always",             # "always" (常亮) | "sleep" (10s + 0.5s 渐灭)
+        "curves": [None, None, None, None],  # 4 independent nullable custom curve slots
+        "scheds": [],                    # Up to 8 persisted schedules (t=0 once, t=1 cycle)
+        "standbyBle": True,              # Keep WS-B01 advertising during standby
+        "fan": fan,
+        "name": DEFAULT_BLE_NAME,
     }

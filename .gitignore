@@ -3,7 +3,7 @@ node_modules/
 web/node_modules/
 web/dist/
 web/.vite/
-package-lock.json
+*.tsbuildinfo
 
 # Python bytecode & test cache
 __pycache__/

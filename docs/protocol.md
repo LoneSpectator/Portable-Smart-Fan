@@ -1,43 +1,54 @@
-# BLE 透传串口通信协议草案 (`SmartFan-BLE`)
+# BLE 透传串口通信协议 (`SmartFan`)
 
 ## 1. 蓝牙传输通道
 
-- **模组**：Waveshare RP2040-BLE 板载 `WS-B01`（蓝牙 5.1 双模串口模组）
+- **模组**：Waveshare RP2040-BLE 板载 `WS-B01`（`KT6368A`，蓝牙 5.1 双模串口模组，`115200 bps`）
 - **GATT 服务 UUID**：`0xFFF0` (`0000fff0-0000-1000-8000-00805f9b34fb`)
 - **特征值**：
-  - `0xFFF1`（Notify）：MCU → 手机网页状态、曲线、标定、定时与遥测回传
-  - `0xFFF2`（Write / Write Without Response）：手机网页 → MCU 下发参数
-- **数据帧格式**：以换行符 `\n` (`0x0A`) 结尾的紧凑 UTF-8 JSON 字符串。
-- **分包与兼容处理**：手机端按 `<= 20 Bytes` 切片串行写入以兼容最小 BLE MTU (23B)；主控端自动过滤 `WS-B01` 可能产生的 `ER+7` / `OK` / `TM+` AT 状态行。
+  - `0xFFF1`（Notify）：MCU → 手机端状态、曲线、定时列表、标定与 `2 Hz` 遥测
+  - `0xFFF2`（Write / Write Without Response）：手机端 → MCU 下发指令
+- **帧格式**：换行符 `\n` (`0x0A`) 结尾的紧凑 UTF-8 JSON，手机端按 `<= 20 Bytes` 切片串行发送。
+- **`WS-B01` 关键安全规则**：
+  1. 严禁发送 `AT+CT`（会修改串口波特率）。
+  2. 仅在 `GP15 == 0`（未连接）时发送 AT 指令（`AT+TM` / `AT+BM<name>` / `AT+B401` / `AT+B400` / `AT+CZ`）。
+  3. **`ER+7` 防护**：`GP15` 拉高后先保持 `notify_ready = False`，收到手机端首条合法 JSON 指令（如 `{"cmd":"sync"}`）确认 Notify 已开启后才开始推送遥测；若收到 `ER+7` 或断开立即复位为 `False`。
+  4. 收发两端自动过滤 `OK` / `ER+*` / `TM+*` / `TD+*` / `TB+*` / `TN+*` / `T4+*` / `TS+*` 行。
 
 ---
 
-## 2. 指令清单（草案）
+## 2. 指令清单
 
 ### 手机端 → 主控 (`cmd`)
 
 | 指令 | 示例载荷 | 说明 |
 | --- | --- | --- |
-| `sync` | `{"cmd":"sync"}` | 请求同步完整设备状态、RTC 状态、当前风扇档案及 3 个自定义曲线槽位 |
-| `pwr` | `{"cmd":"pwr","on":true}` | 远程开关机 |
-| `mode` | `{"cmd":"mode","m":0..3,"g":1..5}` | 切换模式 `m` 与模式内档位 `g` |
-| `const` | `{"cmd":"const","spd":55,"gears":[20,40,60,80,100]}` | 匀速风逻辑风量微调或重设离线 5 档预设 |
-| `osc` | `{"cmd":"osc","min":20,"max":75,"per":6.0,"wave":"sine"}` | 设置模拟摇头最小/最大逻辑风量、周期与波形 |
-| `scene` | `{"cmd":"scene","id":1..4,"int":100,"turb":50,"sleepMin":30}` | 设置模拟场景编号、风力强度、阵风湍流与睡眠衰减 |
-| `curve` | `{"cmd":"curve","slot":1..3,"name":"阶梯风","per":15,"smooth":true,"pts":[[0,30],[50,85],[100,30]]}` | 写入自定义风速曲线到机载槽位（最多 10 点） |
-| `led` | `{"cmd":"led","en":true,"bri":80,"fx":"solid","ovr":false,"col":"#00B4FF","mcols":[...]}` | 设置高亮 RGB 指示灯开关、亮度、灯效与分模式/全局颜色 |
-| `fan` | `{"cmd":"fan","preset":"noctua_g2","minPwm":20,"maxPwm":100,"zeroStop":"pwm0","kickPct":35,"kickMs":250,"ppr":2,"freq":25000}` | 切换预设风扇档案或手动微调硬件映射参数 |
-| `cal` | `{"cmd":"cal","action":"start"}` | 启动或取消 (`"cancel"`) TACH 一键自动标定流程 |
-| `time` | `{"cmd":"time","dt":[2026,12,3,4,18,20,0]}` | 自动校时（`[年,月,日,星期,时,分,秒]`），同步写入 `DS3231/DS3232` 与内置 RTC |
-| `timer` | `{"cmd":"timer","offMin":0,"wakeMode":"clock","wakeMin":0,"wakeAt":"07:30","repeat":false,"standbyBle":true}` | 设置倒计时关机、定时唤醒模式（倒计时/钟表时刻）、是否每天重复及待机蓝牙广播开关 |
-| `sys` | `{"cmd":"sys","name":"SmartFan-BLE","reset":false}` | 修改蓝牙广播名或恢复出厂设置 |
+| `sync` | `{"cmd":"sync"}` | 请求全量快照（下发 `state` + 4 条 `curve` + `scheds`） |
+| `time` | `{"cmd":"time","dt":[2026,12,22,1,19,30,0]}` | 静默校时（`[Y,M,D,W(0=周一),h,m,s]`），同步写入 `DS323x` 与内置 `RTC` |
+| `pwr` | `{"cmd":"pwr","on":0\|1}` | 开关机（手动切换时清除当前倒计时） |
+| `mode` | `{"cmd":"mode","m":0..3,"g":1..4}` | 切换模式 `m` 与 1-based 档位/槽位 `g`（`m<3` 指定 `g` 时退出无级调节） |
+| `spd` | `{"cmd":"spd","m":0..2,"v":1..100}` | 设置模式 `0..2` 无级调节百分比 |
+| `osc` | `{"cmd":"osc","per":3..12}` | 设置模拟摇头往复周期（秒） |
+| `led` | `{"cmd":"led","mode":"always"\|"sleep"}` | 切换 `灯光 · 常亮` / `灯光 · 睡眠`（10s 后 0.5s 渐灭） |
+| `curve` | `{"cmd":"curve","slot":1..4,"data":null\|{"per":16,"pts":[[0,30],...]}}` | 写入或清空自定义曲线槽位 `1..4`（2~10 个 `[t,y]` 点） |
+| `cd` | `{"cmd":"cd","sec":0..86340}` | 启动（`sec>0`，目标动作为当前电源取反）或取消（`sec==0`）倒计时 |
+| `sched_put` | `{"cmd":"sched_put","item":{...}}` | 新增或更新定时项（最多 8 条） |
+| `sched_del` | `{"cmd":"sched_del","id":1}` | 删除指定定时项 |
+| `sched_en` | `{"cmd":"sched_en","id":1,"en":0\|1}` | 启用/禁用指定定时项 |
+| `fan` | `{"cmd":"fan","stopCut":0\|1}` | 设置 `停转断电`（`1`=切断 12V，`0`=输出 0% PWM） |
+| `cal` | `{"cmd":"cal","act":"start"\|"cancel"}` | 启动或取消 TACH 自动标定 |
+| `sys` | `{"cmd":"sys","standbyBle":0\|1,"name":"SmartFan","reset":1}` | 修改待机蓝牙策略、广播名称（断开后生效）或恢复出厂设置 |
+
+### 定时数据结构 (`scheds`)
+
+- **单次 (`t: 0`)**：`{"id":1,"en":1,"t":0,"act":0|1,"hm":[23,0],"days":0..127}`（`days=0` 表示执行一次，触发后自动 `en=0`；bit `0`=`周一` .. bit `6`=`周日`）
+- **循环 (`t: 1`)**：`{"id":2,"en":1,"t":1,"onS":300,"offS":600,"st":[9,0],"ed":[18,0],"days":0..127}`（`onS`/`offS` 单位秒，支持 `0~59s`、`1~59m`、`1h~23h45m` 每 `15m` 一档，支持跨午夜）
 
 ### 主控 → 手机端 (`t`)
 
 | 帧类型 | 示例 / 说明 |
 | --- | --- |
-| `state` | 全量配置快照（`on`、`m`、`g`、各模式参数、`led`、`fan`、`timer`（含 `standbyBle`）、`rtc`（`ext`/`synced`/`temp`）、`name`） |
-| `curve` | 单个曲线槽位 (`slot 1..3`) 定义，开机同步或写入时逐条下发 |
-| `cal` | 标定实时进度/结果：`{"t":"cal","state":"running\|done\|cancelled\|err","step":3,"total":10,"pwm":30,"rpm":540}`；完成时附带探测到的 `zeroStop`、`minPwm`、`maxRpm` 与 `rpmCurve` (`[[pwm,rpm],...]`) |
-| `tele` | 周期遥测（约 `2 Hz`）：`{"t":"tele","on":1,"m":0,"g":2,"out":40.0,"pwm":52.0,"rpm":960,"stall":0,"pair":0,"offRem":1800,"temp":25.5}`（含逻辑风量 `out`、硬件 `pwm`、实测 `rpm`、堵转告警 `stall`、关机倒计时剩余秒数 `offRem` 及 RTC 环境温度 `temp`） |
-| `ack` / `err` | 指令确认或参数校验错误提示 |
+| `state` | `{"t":"state","on":0,"m":0,"gears":[2,2,2,1],"stepless":[0,0,0],"speeds":[50,50,50],"oscPer":6,"ledMode":"always","slotMask":0,"fan":{"minPwm":20,"maxPwm":100,"stopCut":0,"maxRpm":1800},"standbyBle":1,"cd":[0,0],"rtcSync":1,"name":"SmartFan"}` |
+| `curve` | `{"t":"curve","slot":1..4,"data":null\|{"per":16,"pts":[[0,30],...]}}` |
+| `scheds` | `{"t":"scheds","list":[...]}` |
+| `tele` | `{"t":"tele","on":1,"m":0,"g":2,"out":50,"rpm":1080,"stall":0,"cd":[0,0],"nxt":[1200,0]}`（`2 Hz` 推送，`nxt` 为最近一次倒计时/定时操作 `[剩余秒数, 0=关/1=开]` 或 `null`） |
+| `cal` | `{"t":"cal","st":"run"\|"done"\|"cancel"\|"err","step":3,"tot":10,"pwm":30,"rpm":540,"minPwm":20,"maxRpm":1800,"stopCut":0,"msg":"..."}` |

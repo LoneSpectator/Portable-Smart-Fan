@@ -2,7 +2,7 @@
 
 基于 **Waveshare RP2040-BLE（MicroPython）** 与标准 **12cm 4-Pin PWM 电脑风扇**（默认参考风扇：**Noctua NF-A12x25 G2 PWM chromax.black**）打造的通用便携智能风扇工程。支持蓝牙连接手机网页详细调参、**外置 `DS3231/DS3232` 纽扣电池 RTC 定时唤醒**，并内置**风扇适配档案 (`FanProfile`) + TACH 一键自动标定**，方便更换其他品牌 12cm 4 线风扇后无痛复用。
 
-> 当前仓库已完成**按最终确认需求对齐后的完整工程骨架与技术规范**，可待审阅确认后分阶段进入各模块具体编码实现。
+> 当前仓库已完成**硬件载板 v2、MicroPython 主控固件、Web Bluetooth 控制台与 Docker 部署封装**（详见 [`docs/modes-and-ui.md`](docs/modes-and-ui.md) 与 [`docs/protocol.md`](docs/protocol.md)）。
 
 ---
 
@@ -69,15 +69,16 @@ Portable-Smart-Fan/
 3. **可选 `DS3232 (CR1220)` 纽扣电池 RTC + 定时唤醒**：
    - 通过载板正面 `J_MOD Pin 1..7` 平叠直插 `DS3232 CR1220` 模块（直排针焊在芯片面朝下垂直插入排母、`CR1220` 电池座面朝上方便更换，`VCC→3V3`、`SDA/SCL/INT` 板载 `10kΩ→3V3` 与模块上拉并联等效 `~5kΩ`，中间与降压板隔开 3 针空位），开机自动探测 `I2C0 (0x68)`：接上即可断电长期走时、采集环境温度并支持硬件闹钟精准唤醒；未接时自动降级为 RP2040 内置 RTC。
    - 待机等待唤醒期间**默认开启低功耗蓝牙广播**（`standbyBle = true`，手机随时可连接唤醒），可在手机网页中自由修改关闭。
-4. **离线 4 模式与锁定交互**：
-   - **4 大模式**：匀速风（5 档）、模拟摇头（4 档）、模拟场景（4 种自然风）、自定义曲线（3 个机载槽位）。
-   - **双实体按键**：开关模式键（长按 `3s+` 开关机 / 短按切模式）、档位键（短按切档）、两键同按进入蓝牙配对；配合 **核心板背面自带 `GP16` 全彩 RGB LED 朝外壳指示**。
+4. **离线 4 模式与锁定交互 (`SmartFan`)**：
+   - **4 大模式**：`匀速`（谷歌蓝，4 档）、`摇头`（深翡翠绿，4 档）、`自然`（琥珀金，4 档）、`自定义`（幻紫，4 个默认为空的独立曲线槽位）。
+   - **双实体按键**：`SW1`（长按 `3s` 立即开关机 / 短按切模式，槽位全空跳过自定义）、`SW2`（短按切档/非空槽位）、两键同按 `2.5s` 进入蓝牙配对（中速流光）；配合板载 **`GP16 WS2812B`**（支持 `常亮` / `睡眠 10s+0.5s 渐灭`）。
+   - **控制端部署**：支持 `docker compose up -d --build` 一键部署（默认 `:8080` HTTP 与 `:8443` 自动自签 HTTPS 直连启用 Web Bluetooth）。
 
 ---
 
 ## 推进路线
 
 - [x] **阶段 0**：完成仓库骨架搭建、硬件/RTC/载板方案确定及精准机械坐标对齐
-- [x] **阶段 1a**：输出审计加固版立创 EDA 专业版 `.epro2` 载板工程（详见 [`hardware/pcb/Portable-Smart-Fan-Carrier.epro2`](hardware/pcb/Portable-Smart-Fan-Carrier.epro2) 与 [载板规格与 BOM](hardware/carrier-board-spec.md)）
-- [ ] **阶段 1b**：完成立创 EDA 专业版导入/原生原理图-PCB 网表比对/重铺铜/Gerber 复核与打样，并实现 **MicroPython 主控固件**
-- [ ] **阶段 2**：实现 **手机端 Web Bluetooth 控制台**（含实时 RPM 仪表、SVG 曲线编辑器、RGB 调色、RTC 定时面板、风扇标定向导与离线虚拟风扇仿真模式）
+- [x] **阶段 1a**：输出审计加固版立创 EDA 专业版 `.epro2` 载板工程（详见 [`hardware/pcb/Portable-Smart-Fan-Carrier-v2.epro2`](hardware/pcb/Portable-Smart-Fan-Carrier-v2.epro2) 与 [载板规格与 BOM](hardware/carrier-board-spec.md)）
+- [x] **阶段 1b**：完成实机硬件焊接自检与 **MicroPython 全量主控固件**（已部署至 `RP2040-BLE`，默认广播名 `SmartFan`）
+- [x] **阶段 2**：完成 **Web Bluetooth 控制台 (`SmartFan`)**、单元测试与 **Docker 一键部署 / GHCR 多架构 CI**

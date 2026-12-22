@@ -1,22 +1,38 @@
-# 手机端网页配置控制台骨架 (`web/`)
+# 手机端 Web Bluetooth 控制台 (`web/`)
 
-基于 **React + TypeScript + Vite + Web Bluetooth API** 的纯前端单页应用（无需后端，可部署在任意静态托管或本地 HTTPS/localhost）。
+基于 **React + TypeScript + Vite + Web Bluetooth API** 的纯前端单页应用（默认设备名 **`SmartFan`**，3 栏底部导航：**`风速`** / **`定时`** / **`设置`**）。
 
-## 浏览器兼容性说明
+## 核心功能与交互
 
-- **Android**：Chrome / Edge / 三星浏览器原生支持 Web Bluetooth。
-- **Desktop**：macOS / Windows 版 Chrome / Edge 可直接调试。
-- **iOS / iPadOS**：Safari 不开放 Web Bluetooth，需通过 **Bluefy** 或 **WebBLE** 浏览器打开网页。
+- **自适应视口**：控制区最大宽度 `420 px`、最小宽度 `324 px`（外壳 `348 px`）。电脑横屏/大屏下居中显示并留浅灰色背景；极小窗口下支持上下左右完整滑动。
+- **未连接置灰保护**：未连接蓝牙时顶部栏以下控制区置灰并禁用点击（调试时可访问 `?demo=1` 开启离线交互预览）。
+- **首页状态卡**：环形风量占比 + 旋转扇叶、`RPM` 实时转速、可点击切换 **`灯光 · 常亮` / `灯光 · 睡眠`**（10s 后 0.5s 渐灭）、右侧最近一次定时操作提示（无定时隐藏）及电源键。
+- **`风速`**：`匀速`（谷歌蓝）/ `摇头`（深翡翠绿）/ `自然`（琥珀金）/ `自定义`（幻紫）；前 3 模式提供 4 档饱和度同步 + `无级调节`（`摇头` 另含 `往复周期`）；`自定义` 提供 4 个默认为空的独立曲线槽位与可拖拽 SVG 编辑器。
+- **`定时`**：上方 **`倒计时`** 双列滑轮（最多 `23h59m`）；下方 **`定时`** 列表支持 `+` 弹窗添加 **`单次`**（默认）与 **`循环`**（开启/关闭时长 `0-59 秒` → `1-59 分钟` → `1 小时..23 小时 45 分`，支持跨午夜时段与 `执行一次`/周几多选）。
+- **`设置`**：`风扇自动标定`、`关机待机时保持蓝牙可连`、`蓝牙广播名称`、`停转断电`（`通过切断 12V 电源控制停转` / `通过输出 0% PWM 控制停转`）、`恢复出厂设置`。
 
-## 目录结构
+## 本地开发与测试
 
-- `src/types/ble.d.ts`：Web Bluetooth 浏览器 API 类型声明
-- `src/types/fan.ts`：状态模型（含 `FanProfile`、`CalibrationStatus`、`RtcStatus`、`TimerConfig` 与 TACH 遥测）
-- `src/services/bleClient.ts`：`0xFFF0` BLE 透传串口连接、20B 分包发送队列及行解析接口骨架
-- `src/components/ConnectionHeader.tsx`：蓝牙连接栏、实测 `RPM` / 逻辑风量 / 硬件 `PWM%` 及堵转告警指示占位
-- `src/components/ModeControlPanel.tsx`：电源开关、4 大模式与差异化档位选择占位
-- `src/components/CurveEditor.tsx`：自定义风速曲线可视化编辑器占位
-- `src/components/RgbSettingsPanel.tsx`：板载全彩 RGB 指示灯 (`GP16`) 颜色、亮度与灯效设置占位
-- `src/components/TimerPanel.tsx`：RTC 状态与温度显示、倒计时关机/定时唤醒及待机蓝牙广播开关 (`standbyBle`) 占位
-- `src/components/FanProfilePanel.tsx`：多风扇适配档案（预设切换、`minPwm`/`maxPwm`/停转策略）与 TACH 一键自动标定向导占位
-- `src/App.tsx`：页面主框架布局
+```bash
+cd web
+npm install
+npm run dev          # 本地开发（localhost 自动满足 SecureContext）
+npm test -- --run    # 运行 Vitest 单元测试
+npm run build        # TypeScript 检查 + 生产打包至 dist/
+```
+
+## Docker 一键部署
+
+仓库根目录已提供 [`docker-compose.yml`](../docker-compose.yml)，容器同时监听：
+- **HTTP `:80`（宿主默认 `:8080`）**：便于接入反向代理（Caddy / Nginx / Cloudflare Tunnel / 群晖反代）及健康检查 `/healthz`；
+- **HTTPS `:443`（宿主默认 `:8443`）**：容器首次启动若未挂载自有证书会自动生成自签证书，局域网手机浏览器访问 `https://<服务器IP>:8443` 即可直接启用 Web Bluetooth（无需额外配置反代）。
+
+```bash
+# 方式一：本地源码构建并启动
+docker compose up -d --build
+
+# 方式二：拉取 GitHub Actions 发布的多架构镜像启动
+docker compose pull && docker compose up -d
+```
+
+可通过环境变量自定义宿主机端口：`SMARTFAN_HTTP_PORT`（默认 `8080`）与 `SMARTFAN_HTTPS_PORT`（默认 `8443`）；也可在 `docker-compose.yml` 取消 `volumes` 注释挂载自有 TLS 证书。
