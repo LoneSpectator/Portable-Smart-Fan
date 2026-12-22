@@ -20,6 +20,8 @@ PIN_BLE_STATE = 15     # GP15 <- WS-B01 connection status (1 = connected)
 PIN_RGB_ONBOARD = 16   # GP16 -> Onboard WS2812B RGB LED
 PIN_BLE_TX = 20        # GP20 -> UART1 TX (WS-B01 RX)
 PIN_BLE_RX = 21        # GP21 <- UART1 RX (WS-B01 TX)
+PIN_BLE_UART_ID = 1    # UART1 connects RP2040 (GP20/GP21) to onboard WS-B01 BLE
+PIN_VBUS_SENSE = 29    # GP29 / ADC3 -> Onboard VBUS/2 voltage divider on RP2040-BLE
 
 BLE_BAUD_RATE = 115200
 PWM_FREQ_HZ = 25000

@@ -21,4 +21,29 @@
 - `src/rgb_led.py`：复用 `RP2040-BLE` 板载 `GP16 WS2812B` 状态指示灯骨架
 - `src/ble_uart.py`：`UART1` (`GP20/GP21`) AT 指令配置（含待机广播策略）及 JSON 收发骨架
 - `src/storage.py`：RP2040 Flash 配置持久化骨架
+- `src/hw_diag.py`：最简硬件自检模块（可单独写入主控 Flash，也可由宿主机注入 RAM 运行）
+- `tools/hw_check.py`：零依赖宿主机一键自检 CLI（仅用 Python 3 标准库，无需 `pyserial`/`mpremote`）
 - `tests/`：宿主机逻辑单元测试目录
+
+## 硬件快速自检（焊接/组装后一键检测）
+
+主控刷入 MicroPython 并通过 USB 连接电脑后，直接运行：
+
+```bash
+# 完整自检（MCU/VBUS、引脚上拉拓扑、GP16 RGB、WS-B01 蓝牙、DS323x RTC、25kHz PWM/TACH 扫速）
+python3 firmware/tools/hw_check.py
+
+# 快速自检（跳过风扇 PWM/TACH 扫速，约 1.5 秒完成）
+python3 firmware/tools/hw_check.py --no-fan
+
+# 交互式检测双实体按键 SW1(GP7) / SW2(GP8) 并联动 GP16 RGB 反馈
+python3 firmware/tools/hw_check.py --buttons 10
+
+# 将 config.py 与 hw_diag.py 写入主控 Flash（便于脱离脚本直接在 REPL/Thonny 中调用）并执行自检
+python3 firmware/tools/hw_check.py --install
+```
+
+### 各阶段预期结果
+1. **裸 `RP2040-BLE` 核心板（仅 USB）**：`mcu`、`pins`（`bare_rp2040_ble`）、`rgb`、`ble` 为 `PASS`；`rtc`、`fan` 为 `SKIP`。
+2. **已焊接载板（仅 USB，未接 12V/风扇）**：`pins` 自动识别为 `carrier_detected`（检测到 `GP0/GP1/GP5` 外部 `3V3` 上拉；若出现 `partial_pullups` 请检查核心板邮票孔虚焊）；`rtc` 在未插 `DS3232` 模块时为 `SKIP`、插上后应为 `PASS`；`fan` 为 `SKIP`。
+3. **整机组装完成（接通 `+12V` 与 4 线 PWM 风扇）**：`fan` 在 `35%`/`70%` 占空比下应测得 `RPM > 0` 并显示 `PASS`；配合 `--buttons 10` 逐个按下 `SW1`/`SW2` 确认绿/蓝/紫灯反馈与事件打印。
