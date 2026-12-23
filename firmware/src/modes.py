@@ -181,14 +181,18 @@ class WindEngine:
         g = max(1, min(4, st["gears"][m]))
         return GEAR_COEFFS[g - 1]
 
-    def current_saturation(self):
-        """Return RGB LED HSV saturation S in [0.15, 1.00]."""
+    def current_brightness(self):
+        """Return RGB LED gear/stepless brightness level in [0.05, 1.00]."""
         st = self.store.state
         m = st["m"]
         if m < MODE_CUSTOM and st["stepless"][m]:
-            return max(0.15, min(1.0, st["speeds"][m] / 100.0))
+            return max(0.05, min(1.0, st["speeds"][m] / 100.0))
         g = max(1, min(4, st["gears"][m]))
         return GEAR_COEFFS[g - 1]
+
+    def current_saturation(self):
+        """Backward-compatible alias for current_brightness()."""
+        return self.current_brightness()
 
     def current_gear(self):
         m = self.store.state["m"]

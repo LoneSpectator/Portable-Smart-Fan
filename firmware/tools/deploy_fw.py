@@ -43,6 +43,11 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="部署 SmartFan 全量 MicroPython 固件到 RP2040-BLE")
     parser.add_argument("--port", help="指定串口路径（默认自动扫描 /dev/cu.usbmodem* 或 /dev/ttyACM*）")
     parser.add_argument("--skip-reset", action="store_true", help="上传并自检后不触发软复位启动 /main.py")
+    parser.add_argument(
+        "--reset-state",
+        action="store_true",
+        help="清除板端 /fan_state.json 历史存档，恢复出厂默认（首次开机为匀速模式）",
+    )
     args = parser.parse_args()
 
     port = find_serial_port(args.port)
@@ -56,6 +61,21 @@ def main() -> int:
                 raise SystemExit(f"缺少固件文件: {local}")
             sz = install_file(fd, local, f"/{name}")
             print(f"  [OK] /{name:<16s} ({sz:5d} B)")
+
+        if args.reset_state:
+            reset_code = (
+                "import os\n"
+                "for p in ('/fan_state.json', '/fan_state.json.tmp'):\n"
+                "    try:\n"
+                "        os.remove(p)\n"
+                "        print('REMOVED:' + p)\n"
+                "    except OSError:\n"
+                "        pass\n"
+            )
+            r_out = exec_raw(fd, reset_code, timeout_s=5.0)
+            for ln in r_out.splitlines():
+                if ln.startswith("REMOVED:"):
+                    print(f"  [RESET] 已清除 {ln[len('REMOVED:'):]}")
 
         smoke_code = (
             "import sys, os, json\n"
@@ -81,6 +101,8 @@ def main() -> int:
             "print('SMOKE_JSON:' + json.dumps({\n"
             "    'name': st.state['name'],\n"
             "    'on': st.state['on'],\n"
+            "    'mode': st.state['m'],\n"
+            "    'gear': st.state['gears'][0],\n"
             "    'rtc_ext': rtc_ext,\n"
             "    'rtc_sync': rtc.synced,\n"
             "    'ble_init': ble_init,\n"

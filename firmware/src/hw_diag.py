@@ -18,6 +18,7 @@ try:
         PIN_FAN_PWM,
         PIN_FAN_TACH,
         PIN_RGB_ONBOARD,
+        NEOPIXEL_RGB_ORDER,
         PIN_RTC_INT,
         PIN_RTC_SCL,
         PIN_RTC_SDA,
@@ -39,6 +40,7 @@ except ImportError:
     RTC_I2C_ADDR = 0x68
     PIN_BLE_STATE = 15
     PIN_RGB_ONBOARD = 16
+    NEOPIXEL_RGB_ORDER = (0, 1, 2, 3)
     PIN_BLE_TX = 20
     PIN_BLE_RX = 21
     PIN_BLE_UART_ID = 1
@@ -263,6 +265,7 @@ def check_rgb(dwell_ms=180):
     import neopixel
 
     np = neopixel.NeoPixel(Pin(PIN_RGB_ONBOARD, Pin.OUT), 1)
+    np.ORDER = NEOPIXEL_RGB_ORDER
     try:
         for color in ((48, 0, 0), (0, 48, 0), (0, 0, 48), (0, 0, 0)):
             np[0] = color
@@ -544,6 +547,7 @@ def watch_buttons(duration_s=10):
     sw1 = Pin(PIN_BTN_PWR_MODE, Pin.IN, Pin.PULL_UP)
     sw2 = Pin(PIN_BTN_GEAR, Pin.IN, Pin.PULL_UP)
     np = neopixel.NeoPixel(Pin(PIN_RGB_ONBOARD, Pin.OUT), 1)
+    np.ORDER = NEOPIXEL_RGB_ORDER
 
     t0 = time.ticks_ms()
     forever = (duration_s is None) or (duration_s <= 0)

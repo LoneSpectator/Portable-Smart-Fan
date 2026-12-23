@@ -103,6 +103,7 @@ def main():
             if cal_ev is not None:
                 ble.send_event(cal_ev)
                 if cal_ev.get("st") in ("done", "err", "cancel"):
+                    rgb.notify_activity(now_ms)
                     ble.send_state()
         elif store.state["on"]:
             logical_pct = engine.compute_logical_speed(now_ms)
@@ -119,7 +120,14 @@ def main():
         ble.poll(logical_pct, rpm, stalled, dt, now_ms)
 
         # 5. Update GP16 WS2812B indicator & debounced Flash writes
-        rgb.update(store.state, engine.current_saturation(), pairing, stalled, now_ms)
+        rgb.update(
+            store.state,
+            engine.current_brightness(),
+            pairing,
+            stalled,
+            now_ms,
+            calibrating=calibrator.is_running,
+        )
         store.tick(now_ms)
 
         # 50 Hz active / 20 Hz idle standby (keeps buttons snappy and USB CDC responsive)

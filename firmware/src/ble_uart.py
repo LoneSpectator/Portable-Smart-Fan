@@ -235,7 +235,7 @@ class BleUartService:
             return
 
         # User-triggered control commands wake sleep LED
-        if self.rgb is not None and cmd in ("pwr", "mode", "spd", "osc", "led", "curve", "cd", "sched_put", "sched_en", "fan"):
+        if self.rgb is not None and cmd in ("pwr", "mode", "spd", "osc", "led", "curve", "cd", "sched_put", "sched_en", "fan", "cal"):
             self.rgb.notify_activity(now_ms)
 
         if cmd == "pwr":

@@ -61,10 +61,21 @@ class TestWindEngine(unittest.TestCase):
         st = storage.ConfigStore()
         eng = modes.WindEngine(st)
         self.assertFalse(st.state["on"])
+        self.assertEqual(st.state["m"], config.MODE_CONSTANT)
+        self.assertEqual(st.state["gears"], [1, 1, 1, 1])
+        self.assertEqual(st.state["speeds"], [25, 25, 25])
+        self.assertEqual(config.NEOPIXEL_RGB_ORDER, (0, 1, 2, 3))
         self.assertEqual(st.state["name"], "SmartFan")
         self.assertEqual(st.state["curves"], [None, None, None, None])
 
+        with tempfile.TemporaryDirectory() as td:
+            fst = storage.ConfigStore(filepath=str(Path(td) / "state.json"))
+            fst.state["m"] = config.MODE_NATURAL
+            self.assertEqual(fst.reset_factory()["m"], config.MODE_CONSTANT)
+
         eng.set_power(True, 0)
+        self.assertEqual(eng.current_gear(), 1)
+        self.assertEqual(eng.compute_logical_speed(0), 25.0)
         self.assertEqual(eng.next_mode(100), 1)
         self.assertEqual(eng.next_mode(200), 2)
         # Mode 3 has all empty slots -> must skip back to 0
@@ -86,11 +97,13 @@ class TestWindEngine(unittest.TestCase):
         for gear, expected in ((1, 25.0), (2, 50.0), (3, 75.0), (4, 100.0)):
             eng.set_mode_and_gear(0, gear, 0)
             self.assertEqual(eng.compute_logical_speed(0), expected)
-            self.assertAlmostEqual(eng.current_saturation(), gear * 0.25)
+            self.assertAlmostEqual(eng.current_brightness(), gear * 0.25)
 
         eng.set_stepless_speed(0, 63, 0)
         self.assertEqual(eng.compute_logical_speed(0), 63.0)
-        self.assertAlmostEqual(eng.current_saturation(), 0.63)
+        self.assertAlmostEqual(eng.current_brightness(), 0.63)
+        eng.set_stepless_speed(0, 1, 0)
+        self.assertAlmostEqual(eng.current_brightness(), 0.05)
         eng.next_gear(10)
         self.assertFalse(st.state["stepless"][0])
 
@@ -179,18 +192,66 @@ class TestFanDriverRgbAndBle(unittest.TestCase):
         led = rgb_led.RgbIndicator()
         st = config.make_default_state()
         self.assertEqual(led.compute_color(st, 0.5, False, False, 0), (0, 0, 0))
-        # Pairing rainbow works even while OFF
-        pair_rgb = led.compute_color(st, 0.5, True, False, 600)
-        self.assertNotEqual(pair_rgb, (0, 0, 0))
+
+        # BLE pairing: 4 Hz pure blue fast blink (works while OFF and ON)
+        self.assertEqual(led.compute_color(st, 0.5, True, False, 0), (0, 0, 160))
+        self.assertEqual(led.compute_color(st, 0.5, True, False, 130), (0, 0, 0))
 
         st["on"] = True
+        self.assertEqual(led.compute_color(st, 0.5, True, False, 0), (0, 0, 160))
+        self.assertEqual(led.compute_color(st, 0.5, True, False, 130), (0, 0, 0))
+
+        # Fan auto-calibration: 2.4s smooth pure red breathing (works while OFF and ON)
+        for pwr_flag in (False, True):
+            st["on"] = pwr_flag
+            self.assertEqual(led.compute_color(st, 0.5, False, False, 0, calibrating=True), (6, 0, 0))
+            mid_up = led.compute_color(st, 0.5, False, False, 600, calibrating=True)
+            self.assertEqual(mid_up[1:], (0, 0))
+            self.assertAlmostEqual(mid_up[0], 44, delta=1)
+            self.assertEqual(led.compute_color(st, 0.5, False, False, 1200, calibrating=True), (160, 0, 0))
+            mid_dn = led.compute_color(st, 0.5, False, False, 1800, calibrating=True)
+            self.assertEqual(mid_dn[1:], (0, 0))
+            self.assertAlmostEqual(mid_dn[0], 44, delta=1)
+        # BLE pairing takes precedence over calibration breathing
+        self.assertEqual(led.compute_color(st, 0.5, True, False, 0, calibrating=True), (0, 0, 160))
+
+        # Fan stall alert: 4 Hz pure red fast blink
+        self.assertEqual(led.compute_color(st, 0.5, False, True, 0), (160, 0, 0))
+        self.assertEqual(led.compute_color(st, 0.5, False, True, 130), (0, 0, 0))
+
+        # Pure orthogonal channels & perceptual gear brightness (16 -> 44 -> 93 -> 160)
+        expected_peaks = (16, 44, 93, 160)
+        for mode_idx in (0, 1, 2, 3):
+            st["m"] = mode_idx
+            st["ledMode"] = "always"
+            prev_sum = 0
+            for gear_idx, lvl in enumerate((0.25, 0.50, 0.75, 1.00)):
+                r, g, b = led.compute_color(st, lvl, False, False, 0)
+                pk = expected_peaks[gear_idx]
+                if mode_idx == 0:
+                    self.assertEqual((r, g, b), (0, 0, pk))
+                elif mode_idx == 1:
+                    self.assertEqual((r, g, b), (pk, pk, 0))
+                elif mode_idx == 2:
+                    self.assertEqual((r, g, b), (0, pk, 0))
+                else:
+                    self.assertEqual((r, g, b), (pk, 0, pk))
+                cur_sum = r + g + b
+                self.assertGreater(cur_sum, prev_sum)
+                prev_sum = cur_sum
+
+        # Sleep fade: 10s hold -> 0.5s linear fade keeping pure channel -> OFF
+        st["m"] = 0
         st["ledMode"] = "sleep"
         led.notify_activity(1000)
         lit = led.compute_color(st, 1.0, False, False, 5000)
         fading = led.compute_color(st, 1.0, False, False, 11250)
         dark = led.compute_color(st, 1.0, False, False, 11600)
-        self.assertGreater(sum(lit), sum(fading))
-        self.assertGreater(sum(fading), 0)
+        self.assertEqual(lit, (0, 0, 160))
+        self.assertEqual(fading[0], 0)
+        self.assertEqual(fading[1], 0)
+        self.assertGreater(lit[2], fading[2])
+        self.assertGreater(fading[2], 0)
         self.assertEqual(dark, (0, 0, 0))
 
     def test_ble_er7_guard_and_commands(self):

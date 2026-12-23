@@ -18,6 +18,7 @@ RTC_I2C_ADDR = 0x68
 # --- Fixed Onboard Pins on Waveshare RP2040-BLE ---
 PIN_BLE_STATE = 15     # GP15 <- WS-B01 connection status (1 = connected)
 PIN_RGB_ONBOARD = 16   # GP16 -> Onboard WS2812B RGB LED
+NEOPIXEL_RGB_ORDER = (0, 1, 2, 3)  # Waveshare RP2040-BLE GP16 LED uses RGB wire order (not GRB)
 PIN_BLE_TX = 20        # GP20 -> UART1 TX (WS-B01 RX)
 PIN_BLE_RX = 21        # GP21 <- UART1 RX (WS-B01 TX)
 PIN_BLE_UART_ID = 1    # UART1 connects RP2040 (GP20/GP21) to onboard WS-B01 BLE
@@ -40,7 +41,13 @@ MODE_NATURAL = 2       # 自然
 MODE_CUSTOM = 3        # 自定义
 
 GEAR_COEFFS = (0.25, 0.50, 0.75, 1.00)
-MODE_HUES_DEG = (215, 145, 36, 275)  # Google Blue, Deep Emerald, Amber Gold, Vivid Purple
+MODE_RGB_WEIGHTS = (
+    (0.0, 0.0, 1.0),  # 0 匀速: 只亮蓝
+    (1.0, 1.0, 0.0),  # 1 摇头: 红+绿 (黄)
+    (0.0, 1.0, 0.0),  # 2 自然: 只亮绿
+    (1.0, 0.0, 1.0),  # 3 自定义: 红+蓝 (紫)
+)
+MODE_HUES_DEG = (240, 60, 120, 300)
 
 MAX_SCHEDULES = 8
 MAX_CURVE_POINTS = 10
@@ -49,6 +56,8 @@ PAIRING_DURATION_MS = 60000
 LED_SLEEP_HOLD_MS = 10000
 LED_SLEEP_FADE_MS = 500
 LED_CONNECTED_FLASH_MS = 800
+LED_FAST_BLINK_HALF_MS = 125
+LED_BREATH_PERIOD_MS = 2400
 
 MODE_MAX_GEARS = {
     MODE_CONSTANT: 4,
@@ -95,9 +104,9 @@ def make_default_state():
     return {
         "on": False,                     # Cold boot always defaults to OFF / Standby
         "m": MODE_CONSTANT,              # 0: 匀速, 1: 摇头, 2: 自然, 3: 自定义
-        "gears": [2, 2, 2, 1],           # 1-indexed gear/slot per mode (1..4)
+        "gears": [1, 1, 1, 1],           # 1-indexed gear/slot per mode (1..4), factory default Gear 1
         "stepless": [False, False, False],  # Stepless override flags for modes 0..2
-        "speeds": [50, 50, 50],          # Stepless percent (1..100) for modes 0..2
+        "speeds": [25, 25, 25],          # Stepless percent (1..100) for modes 0..2
         "oscPer": 6,                     # Oscillation period in seconds (3..12)
         "ledMode": "always",             # "always" (常亮) | "sleep" (10s + 0.5s 渐灭)
         "curves": [None, None, None, None],  # 4 independent nullable custom curve slots

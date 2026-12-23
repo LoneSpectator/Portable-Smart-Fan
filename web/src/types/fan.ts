@@ -82,8 +82,8 @@ export const MODE_THEMES: Record<
   { name: string; hue: number; sat: number; accentL: number; maxL: number; minL: number }
 > = {
   0: { name: '匀速', hue: 214, sat: 84, accentL: 51, maxL: 85, minL: 50 },
-  1: { name: '摇头', hue: 150, sat: 84, accentL: 30, maxL: 78, minL: 29 },
-  2: { name: '自然', hue: 38, sat: 90, accentL: 44, maxL: 86, minL: 45 },
+  1: { name: '摇头', hue: 38, sat: 90, accentL: 44, maxL: 86, minL: 45 },
+  2: { name: '自然', hue: 150, sat: 84, accentL: 30, maxL: 78, minL: 29 },
   3: { name: '自定义', hue: 271, sat: 82, accentL: 52, maxL: 88, minL: 52 },
 };
 
@@ -101,9 +101,9 @@ export function makeDefaultState(): FanStateSnapshot {
   return {
     on: 1,
     m: 0,
-    gears: [2, 2, 2, 1],
+    gears: [1, 1, 1, 1],
     stepless: [0, 0, 0],
-    speeds: [50, 50, 50],
+    speeds: [25, 25, 25],
     oscPer: 6,
     ledMode: 'always',
     slotMask: 0,

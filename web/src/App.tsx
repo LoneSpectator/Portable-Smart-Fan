@@ -56,9 +56,9 @@ export function App() {
   const [tele, setTele] = useState<TelemetryFrame>({
     on: DEMO_ENABLED ? 1 : 0,
     m: 0,
-    g: 2,
-    out: DEMO_ENABLED ? 50 : 0,
-    rpm: DEMO_ENABLED ? 1080 : 0,
+    g: 1,
+    out: DEMO_ENABLED ? 25 : 0,
+    rpm: DEMO_ENABLED ? 720 : 0,
     stall: 0,
     cd: [0, 0],
     nxt: null,
