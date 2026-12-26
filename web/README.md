@@ -28,11 +28,14 @@ npm run build        # TypeScript 检查 + 生产打包至 dist/
 - **HTTPS `:443`（宿主默认 `:8443`）**：容器首次启动若未挂载自有证书会自动生成自签证书，局域网手机浏览器访问 `https://<服务器IP>:8443` 即可直接启用 Web Bluetooth（无需额外配置反代）。
 
 ```bash
-# 方式一：本地源码构建并启动
-docker compose up -d --build
+# 默认方式：拉取 GitHub Actions 发布的多架构镜像启动（仅需 docker-compose.yml）
+docker compose up -d
 
-# 方式二：拉取 GitHub Actions 发布的多架构镜像启动
+# 更新到最新镜像
 docker compose pull && docker compose up -d
+
+# 可选：修改前端源码后本地自建镜像
+docker build -t ghcr.io/lonespectator/portable-smart-fan-web:latest ./web
 ```
 
 可通过环境变量自定义宿主机端口：`SMARTFAN_HTTP_PORT`（默认 `8080`）与 `SMARTFAN_HTTPS_PORT`（默认 `8443`）；也可在 `docker-compose.yml` 取消 `volumes` 注释挂载自有 TLS 证书。

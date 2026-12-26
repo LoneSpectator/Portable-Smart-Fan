@@ -1,15 +1,12 @@
 services:
-  smartfan-web:
-    image: ghcr.io/lonespectator/portable-smart-fan-web:latest
-    build:
-      context: ./web
-      dockerfile: Dockerfile
-    container_name: smartfan-web
-    ports:
-      - "${SMARTFAN_HTTP_PORT:-8080}:80"
-      - "${SMARTFAN_HTTPS_PORT:-8443}:443"
-    restart: unless-stopped
-    # 可选：挂载自有 TLS 证书替换默认自签证书
-    # volumes:
-    #   - ./certs/tls.crt:/etc/nginx/certs/tls.crt:ro
-    #   - ./certs/tls.key:/etc/nginx/certs/tls.key:ro
+    smartfan-web:
+        image: ghcr.io/lonespectator/portable-smart-fan-web:latest
+        container_name: smartfan-web
+        ports:
+            - "${SMARTFAN_HTTP_PORT:-8080}:80"
+            - "${SMARTFAN_HTTPS_PORT:-8443}:443"
+        restart: unless-stopped
+        # 可选：挂载自有 TLS 证书替换默认自签证书
+        # volumes:
+        #     - ./certs/tls.crt:/etc/nginx/certs/tls.crt:ro
+        #     - ./certs/tls.key:/etc/nginx/certs/tls.key:ro
