@@ -18,8 +18,7 @@
 }
 
 html,
-body,
-#root {
+body {
   margin: 0;
   padding: 0;
   width: 100%;
@@ -27,9 +26,12 @@ body,
   background: var(--bg);
   color: var(--foreground);
   font-family: var(--font-sans);
-  overflow-x: auto;
-  overflow-y: auto;
   -webkit-overflow-scrolling: touch;
+}
+
+#root {
+  width: 100%;
+  min-height: 100dvh;
 }
 
 button,
@@ -45,7 +47,7 @@ input {
   flex-direction: column;
   min-width: 348px;
   min-height: 100dvh;
-  padding: clamp(10px, 2.4vh, 28px) 12px;
+  padding: clamp(10px, 1.8vh, 20px) 12px 0 12px;
   background: var(--bg);
 }
 
@@ -53,7 +55,8 @@ input {
   width: 100%;
   max-width: 420px;
   min-width: 324px;
-  margin: auto;
+  flex: 1;
+  margin: 0 auto;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -64,6 +67,7 @@ input {
 }
 
 .device-body {
+  flex: 1;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -385,7 +389,6 @@ input {
 }
 
 .panel-area {
-  min-height: 430px;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -1058,11 +1061,24 @@ input[type="range"] {
   transition: width 0.25s ease;
 }
 
+.tabbar-dock {
+  margin-top: auto;
+  position: sticky;
+  bottom: 0;
+  z-index: 20;
+  padding-top: 2px;
+  background: var(--bg);
+}
+
 .tabbar {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   gap: 6px;
-  padding: 6px;
+  padding: 6px 6px calc(6px + env(safe-area-inset-bottom, 0px)) 6px;
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+  border-bottom: none;
+  box-shadow: 0 -4px 14px rgba(17, 24, 39, 0.05);
 }
 
 .tab-btn {

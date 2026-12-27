@@ -900,32 +900,34 @@ export function App() {
             ) : null}
           </div>
 
-          {/* 底部 3 栏导航 */}
-          <div className="card tabbar">
-            <button
-              type="button"
-              className={`tab-btn${activeTab === 0 ? ' active' : ''}`}
-              onClick={() => setActiveTab(0)}
-            >
-              <Wind size={18} strokeWidth={2} />
-              <span>风速</span>
-            </button>
-            <button
-              type="button"
-              className={`tab-btn${activeTab === 1 ? ' active' : ''}`}
-              onClick={() => setActiveTab(1)}
-            >
-              <Clock size={18} strokeWidth={2} />
-              <span>定时</span>
-            </button>
-            <button
-              type="button"
-              className={`tab-btn${activeTab === 2 ? ' active' : ''}`}
-              onClick={() => setActiveTab(2)}
-            >
-              <Settings size={18} strokeWidth={2} />
-              <span>设置</span>
-            </button>
+          {/* 底部 3 栏导航（吸附屏幕下端） */}
+          <div className="tabbar-dock">
+            <div className="card tabbar">
+              <button
+                type="button"
+                className={`tab-btn${activeTab === 0 ? ' active' : ''}`}
+                onClick={() => setActiveTab(0)}
+              >
+                <Wind size={18} strokeWidth={2} />
+                <span>风速</span>
+              </button>
+              <button
+                type="button"
+                className={`tab-btn${activeTab === 1 ? ' active' : ''}`}
+                onClick={() => setActiveTab(1)}
+              >
+                <Clock size={18} strokeWidth={2} />
+                <span>定时</span>
+              </button>
+              <button
+                type="button"
+                className={`tab-btn${activeTab === 2 ? ' active' : ''}`}
+                onClick={() => setActiveTab(2)}
+              >
+                <Settings size={18} strokeWidth={2} />
+                <span>设置</span>
+              </button>
+            </div>
           </div>
         </div>
 
