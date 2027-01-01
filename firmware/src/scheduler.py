@@ -1,5 +1,7 @@
 """Countdown (<=23h59m) and schedule list (once + cycle) evaluator."""
 
+import time
+
 from config import MAX_COUNTDOWN_SEC
 
 
@@ -81,13 +83,16 @@ class TimerScheduler:
         self.store = store
         self.cd_rem_s = 0
         self.cd_act = 0  # 0 = turn OFF, 1 = turn ON
+        self._cd_mark_ms = 0
+        self._last_dt = None
         self._last_once_fire = {}   # sched_id -> (Y, M, D, h, m)
-        self._cycle_active = {}     # sched_id -> bool
+        self._cycle_phase = {}      # Only in-window IDs, mapped to the last observed phase.
 
-    def start_countdown(self, sec, current_on):
+    def start_countdown(self, sec, current_on, now_ms=0):
         sec_i = max(0, min(MAX_COUNTDOWN_SEC, int(sec)))
         self.cd_rem_s = sec_i
         self.cd_act = 0 if current_on else 1
+        self._cd_mark_ms = now_ms
         return [self.cd_rem_s, self.cd_act]
 
     def cancel_countdown(self):
@@ -97,18 +102,29 @@ class TimerScheduler:
     def countdown_pair(self):
         return [int(self.cd_rem_s), int(self.cd_act)]
 
+    def poll(self, now_ms, dt, current_on):
+        """Sample the calendar when it changes and the countdown on its own clock."""
+        elapsed_s = 0
+        if self.cd_rem_s:
+            delta = (time.ticks_diff(now_ms, self._cd_mark_ms)
+                     if hasattr(time, "ticks_diff") else now_ms - self._cd_mark_ms)
+            if delta >= 1000:
+                elapsed_s, partial_ms = divmod(delta, 1000)
+                self._cd_mark_ms = (time.ticks_add(now_ms, -partial_ms)
+                                    if hasattr(time, "ticks_add") else now_ms - partial_ms)
+        if dt == self._last_dt and not elapsed_s:
+            return None, False
+        self._last_dt = dt
+        return self.tick_second(elapsed_s, dt, current_on)
+
     def tick_second(self, elapsed_s, dt, current_on):
-        """Advance countdown by elapsed_s and evaluate schedules at rtc datetime dt.
+        """Advance countdown by elapsed_s and evaluate schedules if dt is trusted.
 
         Returns:
             (desired_power_or_None, scheds_dirty_bool)
         """
         action = None
         dirty = False
-        dt_key = (int(dt[0]), int(dt[1]), int(dt[2]), int(dt[4]), int(dt[5]))
-        cur_wday = int(dt[3]) % 7
-        cur_hm = [int(dt[4]), int(dt[5])]
-        cur_sec = int(dt[6])
 
         # 1. Countdown timer
         if self.cd_rem_s > 0 and elapsed_s > 0:
@@ -116,17 +132,27 @@ class TimerScheduler:
             if self.cd_rem_s == 0:
                 action = bool(self.cd_act)
 
+        if dt is None:
+            # Re-evaluate cycle entry on recovery, without firing a stale exit.
+            self._cycle_phase.clear()
+            return action, dirty
+
         # 2. Schedule list
+        dt_key = (int(dt[0]), int(dt[1]), int(dt[2]), int(dt[4]), int(dt[5]))
+        cur_wday = int(dt[3]) % 7
+        cur_hm = [int(dt[4]), int(dt[5])]
+        cur_sec = int(dt[6])
         scheds = self.store.state.get("scheds", [])
         seen_ids = set()
         for item in scheds:
             sid = item.get("id")
             seen_ids.add(sid)
             if not item.get("en"):
-                self._cycle_active.pop(sid, None)
+                self._cycle_phase.pop(sid, None)
                 continue
 
             if item.get("t") == 0:
+                self._cycle_phase.pop(sid, None)
                 # Single-shot schedule
                 days = int(item.get("days", 0))
                 if (
@@ -144,34 +170,27 @@ class TimerScheduler:
             else:
                 # Cycle schedule
                 in_win, win_elapsed, _ = _cycle_window_state(dt, item)
-                was_active = self._cycle_active.get(sid, False)
+                previous = self._cycle_phase.get(sid)
                 if in_win:
-                    self._cycle_active[sid] = True
                     want_on, _ = _cycle_desired_power(
                         win_elapsed, int(item.get("onS", 0)), int(item.get("offS", 0))
                     )
-                    if not was_active or want_on != current_on:
-                        # Update only at entry or when cycle phase differs
-                        if not was_active:
-                            action = want_on
-                        else:
-                            prev_elapsed = max(0, win_elapsed - max(1, int(elapsed_s)))
-                            prev_on, _ = _cycle_desired_power(
-                                prev_elapsed, int(item.get("onS", 0)), int(item.get("offS", 0))
-                            )
-                            if want_on != prev_on:
-                                action = want_on
-                elif was_active:
-                    self._cycle_active[sid] = False
+                    # The RTC can skip seconds or jump on sync. Respect manual
+                    # changes until an actual phase transition is observed.
+                    self._cycle_phase[sid] = want_on
+                    if previous is None or (previous != want_on and want_on != current_on):
+                        action = want_on
+                elif previous is not None:
+                    self._cycle_phase.pop(sid)
                     action = False
                     if int(item.get("days", 0)) == 0:
                         item["en"] = 0
                         dirty = True
 
         # Prune deleted schedule state
-        for old_id in list(self._cycle_active.keys()):
+        for old_id in list(self._cycle_phase.keys()):
             if old_id not in seen_ids:
-                self._cycle_active.pop(old_id, None)
+                self._cycle_phase.pop(old_id, None)
         for old_id in list(self._last_once_fire.keys()):
             if old_id not in seen_ids:
                 self._last_once_fire.pop(old_id, None)
@@ -180,6 +199,9 @@ class TimerScheduler:
 
     def compute_nearest_action(self, dt, current_on):
         """Return [rem_sec, act_0_or_1] for the nearest upcoming timer/schedule, or None."""
+        if dt is None:
+            return self.countdown_pair() if self.cd_rem_s > 0 else None
+
         best_s = None
         best_act = 0
 

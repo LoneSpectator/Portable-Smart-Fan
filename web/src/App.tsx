@@ -3,9 +3,10 @@ import { Clock, Fan, Settings, Wind } from 'lucide-react';
 import { CurveCanvas } from './components/CurveCanvas';
 import { ScheduleModal } from './components/ScheduleModal';
 import { WheelPicker } from './components/WheelPicker';
-import { BleFanClient } from './services/bleClient';
+import { BleFanClient, makeTimeCommand } from './services/bleClient';
 import type {
   CalibrationEvent,
+  ClockSyncPhase,
   CustomCurveSlot,
   FanModeId,
   FanStateSnapshot,
@@ -16,13 +17,12 @@ import { GEAR_SATS, MODE_THEMES, ledHsl, makeDefaultState } from './types/fan';
 import {
   HOURS_24_OPTIONS,
   MINS_60_OPTIONS,
-  computeNearestAction,
   fmtHM,
   fmtWindow,
   formatCountdownClock,
   formatDaysMask,
   formatDurationSeconds,
-  formatNearestAction,
+  getTimerStatus,
 } from './utils/timerUtils';
 
 const DEMO_ENABLED =
@@ -44,6 +44,7 @@ export function App() {
   });
 
   const [state, setState] = useState<FanStateSnapshot>(() => makeDefaultState());
+  const [clockSync, setClockSync] = useState<ClockSyncPhase>('idle');
   const [curves, setCurves] = useState<Array<CustomCurveSlot | null>>(INITIAL_CURVES);
   const [scheds, setScheds] = useState<ScheduleItem[]>(() =>
     DEMO_ENABLED
@@ -135,8 +136,10 @@ export function App() {
   }, [connected]);
 
   const sendCmd = useCallback((payload: Record<string, unknown>) => {
-    if (DEMO_ENABLED || !clientRef.current) return;
-    clientRef.current.sendCommand(payload).catch(() => {
+    const client = clientRef.current;
+    if (DEMO_ENABLED || !client) return;
+    client.sendCommand(payload).catch(() => {
+      if (clientRef.current !== client) return;
       setBanner({ kind: 'error', text: '指令发送失败，请检查蓝牙连接' });
     });
   }, []);
@@ -174,6 +177,7 @@ export function App() {
           on: nextTele.on,
           m: nextTele.m,
           cd: nextTele.cd ?? prev.cd,
+          rtcSync: nextTele.rtcSync ?? prev.rtcSync,
         }));
       } else if (t === 'cal') {
         const ev = msg as unknown as CalibrationEvent;
@@ -205,10 +209,25 @@ export function App() {
     }
     setBanner(null);
     setConnecting(true);
+    // A newly connected fan may run older firmware without a time command result.
+    setClockSync('idle');
+    setTele((prev) => ({ ...prev, nxt: null }));
+    setState((prev) => ({ ...prev, rtcSync: undefined, timeOk: undefined }));
     try {
       const client = new BleFanClient({
-        onFrame: handleIncomingFrame,
+        onFrame: (line) => {
+          if (clientRef.current === client) handleIncomingFrame(line);
+        },
+        onClockSync: (phase) => {
+          if (clientRef.current !== client) return;
+          setClockSync(phase);
+          if (phase === 'pending') {
+            setTele((prev) => ({ ...prev, nxt: null }));
+            setState((prev) => ({ ...prev, timeOk: undefined }));
+          }
+        },
         onDisconnect: () => {
+          if (clientRef.current !== client) return;
           clientRef.current = null;
           setConnected(false);
           setModalOpen(false);
@@ -265,11 +284,9 @@ export function App() {
     return effectiveOut > 0 ? Math.round(360 + effectiveOut * 14.4) : 0;
   }, [state.on, tele.rpm, effectiveOut]);
 
-  const nearestAction = useMemo(() => {
-    if (!DEMO_ENABLED && tele.nxt) return tele.nxt;
-    return computeNearestAction(state.cd, scheds, new Date(nowTick));
-  }, [tele.nxt, state.cd, scheds, nowTick]);
-  const nearestText = formatNearestAction(nearestAction);
+  const { nearestText, clockWarning } = getTimerStatus(
+    state, scheds, DEMO_ENABLED ? undefined : tele.nxt, new Date(nowTick), clockSync,
+  );
 
   const handleTogglePower = () => {
     const nextOn: 0 | 1 = state.on === 1 ? 0 : 1;
@@ -475,7 +492,7 @@ export function App() {
     setResetArm(false);
     const fresh = makeDefaultState();
     fresh.on = 0;
-    setState(fresh);
+    setState((prev) => ({ ...fresh, rtcSync: prev.rtcSync, timeOk: prev.timeOk }));
     setCurves([null, null, null, null]);
     setScheds([]);
     setNameDraft('SmartFan');
@@ -737,6 +754,20 @@ export function App() {
                       +
                     </button>
                   </div>
+
+                  {connected && clockWarning ? (
+                    <div className="hint-banner clock-warning" role="status">
+                      <span>{clockWarning}</span>
+                      <button
+                        type="button"
+                        className="pill-action"
+                        disabled={clockSync === 'pending'}
+                        onClick={() => sendCmd(makeTimeCommand())}
+                      >
+                        {clockSync === 'pending' ? '校时中…' : '重新校时'}
+                      </button>
+                    </div>
+                  ) : null}
 
                   {scheds.length === 0 ? (
                     <div className="sched-empty">暂无定时任务，点击右上角 + 添加</div>

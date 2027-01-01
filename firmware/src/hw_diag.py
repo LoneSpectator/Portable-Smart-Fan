@@ -51,6 +51,8 @@ except ImportError:
 
 def bcd_to_int(b):
     """Convert a single BCD-encoded byte to an integer."""
+    if b > 0x99 or (b & 0x0F) > 9:
+        raise ValueError("Invalid RTC BCD")
     return ((b >> 4) * 10) + (b & 0x0F)
 
 
@@ -59,25 +61,45 @@ def int_to_bcd(val):
     return ((val // 10) << 4) | (val % 10)
 
 
+def _valid_datetime(dt):
+    # hw_check.py injects this file alone. Use the same calendar as rtc_clock.py.
+    if not isinstance(dt, (tuple, list)) or len(dt) != 7:
+        return False
+    if any(type(n) is not int for n in dt):
+        return False
+    year, month, day, wday, hour, minute, sec = dt
+    if not (2025 <= year <= 2099 and 1 <= month <= 12):
+        return False
+    if not (0 <= hour <= 23 and 0 <= minute <= 59 and 0 <= sec <= 59):
+        return False
+    lengths = (31, 29 if year % 4 == 0 else 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
+    if not 1 <= day <= lengths[month - 1]:
+        return False
+    # 2000-01-01 was Saturday. DS323x day numbering is configured as Monday = 1.
+    years = year - 2000
+    days = 365 * years + (years + 3) // 4 + sum(lengths[:month - 1]) + day - 1
+    return wday == (5 + days) % 7
+
+
 def encode_ds323x_time(dt):
     """Encode (year, month, day, wday_0_mon, hour, minute, sec) into 7 DS323x 24h BCD bytes."""
     year, month, day, wday, hour, minute, sec = dt
     return bytes([
-        int_to_bcd(sec) & 0x7F,
-        int_to_bcd(minute) & 0x7F,
-        int_to_bcd(hour) & 0x3F,      # 24-hour mode (bit 6 = 0)
-        ((wday % 7) + 1) & 0x07,      # DS323x Day register 1..7
-        int_to_bcd(day) & 0x3F,
-        int_to_bcd(month) & 0x1F,
-        int_to_bcd(max(0, year - 2000)) & 0xFF,
+        int_to_bcd(sec),
+        int_to_bcd(minute),
+        int_to_bcd(hour),
+        wday + 1,
+        int_to_bcd(day),
+        int_to_bcd(month),
+        int_to_bcd(year - 2000),
     ])
 
 
 def _needs_time_sync(cur_dt, host_dt):
-    """Return True if RTC year is invalid (<2025) or drifts >2s from host_dt."""
-    if cur_dt[0] < 2025:
+    """Return True for an invalid RTC calendar or drift >2s from the host."""
+    if not _valid_datetime(cur_dt):
         return True
-    if host_dt is None:
+    if not _valid_datetime(host_dt):
         return False
     if tuple(cur_dt[:3]) != tuple(host_dt[:3]):
         return True
@@ -88,29 +110,25 @@ def _needs_time_sync(cur_dt, host_dt):
 
 def decode_ds323x_regs(time_7b, status_b, temp_2b):
     """Decode DS3231/DS3232 time (0x00..0x06), status (0x0F), and temperature (0x11..0x12)."""
-    sec = bcd_to_int(time_7b[0] & 0x7F)
-    minute = bcd_to_int(time_7b[1] & 0x7F)
-    hour_raw = time_7b[2]
-    if hour_raw & 0x40:
-        hour = bcd_to_int(hour_raw & 0x1F)
-        if hour_raw & 0x20:
-            if hour < 12:
-                hour += 12
-        elif hour == 12:
-            hour = 0
-    else:
-        hour = bcd_to_int(hour_raw & 0x3F)
-    raw_wday = bcd_to_int(time_7b[3] & 0x07)
-    wday = (raw_wday - 1) % 7 if raw_wday >= 1 else 0
-    day = bcd_to_int(time_7b[4] & 0x3F)
-    month = bcd_to_int(time_7b[5] & 0x1F)
-    year = 2000 + bcd_to_int(time_7b[6])
-
+    sec, minute, hour, wday, day, month, year = time_7b
+    try:
+        if hour & 0x40:
+            h12 = bcd_to_int(hour & 0x1F)
+            if hour & 0x80 or not 1 <= h12 <= 12:
+                raise ValueError("Invalid RTC hour")
+            hour = h12 % 12 + (12 if hour & 0x20 else 0)
+        else:
+            hour = bcd_to_int(hour)
+        # Do not mask reserved/century bits into plausible calendar fields.
+        dt = (2000 + bcd_to_int(year), bcd_to_int(month), bcd_to_int(day),
+              wday - 1, hour, bcd_to_int(minute), bcd_to_int(sec))
+    except ValueError:
+        dt = None
     osf = bool(status_b & 0x80)
     msb = temp_2b[0] - 256 if temp_2b[0] >= 128 else temp_2b[0]
     temp_c = round(msb + (temp_2b[1] >> 6) * 0.25, 2)
     return {
-        "datetime": (year, month, day, wday, hour, minute, sec),
+        "datetime": dt,
         "osf": osf,
         "temp_c": temp_c,
     }
@@ -216,18 +234,22 @@ def check_pins():
 
     pullup_hits = {}
     pin_states = {}
-    for gpio in (PIN_RTC_SDA, PIN_RTC_SCL, PIN_RTC_INT, PIN_FAN_TACH):
+    # The external TACH pull-up may be unpowered in standby.
+    # Sampling with an internal pull would drive the unpowered fan circuit.
+    tach = Pin(PIN_FAN_TACH, Pin.IN, pull=None)
+    for gpio in (PIN_RTC_SDA, PIN_RTC_SCL, PIN_RTC_INT):
         p = Pin(gpio, Pin.IN, Pin.PULL_DOWN)
         time.sleep_ms(2)
         v_pd = p.value()
         p = Pin(gpio, Pin.IN, Pin.PULL_UP)
         time.sleep_ms(2)
         v_pu = p.value()
-        if gpio == PIN_FAN_TACH:
-            Pin(gpio, Pin.IN)
         name = "GP{}".format(gpio)
         pullup_hits[name] = (v_pd == 1)
         pin_states[name] = {"pd": v_pd, "pu": v_pu}
+    name = "GP{}".format(PIN_FAN_TACH)
+    pullup_hits[name] = None
+    pin_states[name] = {"pd": None, "pu": None, "level": tach.value()}
 
     sw1 = Pin(PIN_BTN_PWR_MODE, Pin.IN, Pin.PULL_UP)
     sw2 = Pin(PIN_BTN_GEAR, Pin.IN, Pin.PULL_UP)
@@ -405,81 +427,102 @@ def check_ble():
     }
 
 
+def _rtc_read(i2c, reg, size):
+    data = i2c.readfrom_mem(RTC_I2C_ADDR, reg, size)
+    if data is None or len(data) != size:
+        raise OSError("RTC 寄存器 0x{:02X} 读取不完整".format(reg))
+    return data
+
+
+def _rtc_snapshot(i2c):
+    t7 = _rtc_read(i2c, 0x00, 7)
+    ctrl = _rtc_read(i2c, 0x0E, 1)[0]
+    st = _rtc_read(i2c, 0x0F, 1)[0]
+    tp = _rtc_read(i2c, 0x11, 2)
+    dec = decode_ds323x_regs(t7, st, tp)
+    return dec["datetime"], ctrl, st, dec["temp_c"]
+
+
 def check_rtc(host_dt=None, auto_init=True):
-    """Scan I2C0 for optional DS3231/DS3232 (0x68), auto-init if enabled, and sync internal RTC."""
+    """Probe the optional DS323x. Only a verified host write may acknowledge OSF."""
     from machine import I2C, Pin, RTC
 
-    Pin(PIN_RTC_SDA, Pin.IN, Pin.PULL_UP)
-    Pin(PIN_RTC_SCL, Pin.IN, Pin.PULL_UP)
-    i2c = I2C(RTC_I2C_ID, sda=Pin(PIN_RTC_SDA), scl=Pin(PIN_RTC_SCL), freq=100000)
-    addrs = i2c.scan()
-    hex_addrs = [hex(a) for a in addrs]
+    hex_addrs = []
+    detected = False
+    initialized = False
+    dt = ctrl = st = temp = int_val = None
+    try:
+        Pin(PIN_RTC_SDA, Pin.IN, Pin.PULL_UP)
+        Pin(PIN_RTC_SCL, Pin.IN, Pin.PULL_UP)
+        i2c = I2C(RTC_I2C_ID, sda=Pin(PIN_RTC_SDA), scl=Pin(PIN_RTC_SCL), freq=100000)
+        addrs = i2c.scan()
+        hex_addrs = [hex(a) for a in addrs]
+        detected = RTC_I2C_ADDR in addrs
+        if not detected:
+            return {
+                "status": "SKIP",
+                "detected": False,
+                "initialized": False,
+                "i2c_addrs": hex_addrs,
+                "datetime": list(RTC().datetime()),
+                "detail": "未接入外置 DS3231/DS3232 (0x68)，内置 RTC 可用",
+            }
 
-    if RTC_I2C_ADDR in addrs:
-        t7 = i2c.readfrom_mem(RTC_I2C_ADDR, 0x00, 7)
-        ctrl = i2c.readfrom_mem(RTC_I2C_ADDR, 0x0E, 1)[0]
-        st = i2c.readfrom_mem(RTC_I2C_ADDR, 0x0F, 1)[0]
-        tp = i2c.readfrom_mem(RTC_I2C_ADDR, 0x11, 2)
-        dec = decode_ds323x_regs(t7, st, tp)
-
-        need_time = dec["osf"] or _needs_time_sync(dec["datetime"], host_dt)
-        need_regs = ((ctrl & 0x84) != 0x04) or ((st & 0xCB) != 0)
-        initialized_now = False
-
-        if auto_init and (need_time or need_regs):
+        dt, ctrl, st, temp = _rtc_snapshot(i2c)
+        need_time = bool(st & 0x80) or _needs_time_sync(dt, host_dt)
+        need_ctrl = (ctrl & 0x87) != 0x04  # EOSC=0, INTCN=1, alarm interrupts off
+        tag = "已就绪" if auto_init else "仅读取"
+        if need_time or need_ctrl:
+            if not auto_init:
+                raise ValueError("仅读取，RTC 需要初始化或校时")
+            if not _valid_datetime(host_dt):
+                raise ValueError("缺少可信主机时间，已保留 RTC 状态")
+            if need_ctrl:
+                i2c.writeto_mem(RTC_I2C_ADDR, 0x0E, b"\x04")
+                ctrl = _rtc_read(i2c, 0x0E, 1)[0]
+                if (ctrl & 0x87) != 0x04:
+                    raise ValueError("控制寄存器读回不一致")
             if need_time:
-                if host_dt is not None:
-                    target_dt = tuple(host_dt)
-                elif dec["datetime"][0] >= 2025:
-                    target_dt = dec["datetime"]
-                else:
-                    target_dt = (2026, 1, 1, 3, 0, 0, 0)
-                i2c.writeto_mem(RTC_I2C_ADDR, 0x00, encode_ds323x_time(target_dt))
-            # Enable battery-backed oscillator (~EOSC=0), INTCN=1, disable alarms/32kHz
-            i2c.writeto_mem(RTC_I2C_ADDR, 0x0E, bytes([0x04]))
-            i2c.writeto_mem(RTC_I2C_ADDR, 0x0F, bytes([0x00]))
-            t7 = i2c.readfrom_mem(RTC_I2C_ADDR, 0x00, 7)
-            ctrl = i2c.readfrom_mem(RTC_I2C_ADDR, 0x0E, 1)[0]
-            st = i2c.readfrom_mem(RTC_I2C_ADDR, 0x0F, 1)[0]
-            tp = i2c.readfrom_mem(RTC_I2C_ADDR, 0x11, 2)
-            dec = decode_ds323x_regs(t7, st, tp)
-            initialized_now = True
+                target = tuple(host_dt)
+                i2c.writeto_mem(RTC_I2C_ADDR, 0x00, encode_ds323x_time(target))
+                dt, ctrl, st, temp = _rtc_snapshot(i2c)
+                if dt != target or (ctrl & 0x87) != 0x04:
+                    raise ValueError("校时读回不一致")
+                if st & 0x80:
+                    # Preserve alarm flags and unrelated configuration bits.
+                    i2c.writeto_mem(RTC_I2C_ADDR, 0x0F, bytes([st & 0x7F]))
+            # A failed read after configuration leaves the final OSF unknown.
+            st = None
+            st = _rtc_read(i2c, 0x0F, 1)[0]
+            if st & 0x80:
+                raise ValueError("振荡器停振标志仍有效")
+            initialized = True
+            tag = "已自动初始化并校时" if need_time else "已自动初始化寄存器"
 
-        dt = dec["datetime"]
-        RTC().datetime((dt[0], dt[1], dt[2], dt[3], dt[4], dt[5], dt[6], 0))
         int_val = Pin(PIN_RTC_INT, Pin.IN, Pin.PULL_UP).value()
-        status = "PASS" if (not dec["osf"] and int_val == 1) else "WARN"
-        if initialized_now and need_time:
-            tag = "已自动初始化并校时"
-        elif initialized_now:
-            tag = "已自动初始化寄存器"
-        else:
-            tag = "已就绪"
-        detail = "DS323x(0x68) {}: {:04d}-{:02d}-{:02d} {:02d}:{:02d}:{:02d}, 温度={:.2f}°C, OSF={}, INT={}".format(
-            tag, dt[0], dt[1], dt[2], dt[4], dt[5], dt[6], dec["temp_c"], int(dec["osf"]), int_val
+        if auto_init:
+            RTC().datetime(dt + (0,))
+        status = "PASS" if int_val == 1 else "WARN"
+        detail = "DS323x(0x68) {}: {:04d}-{:02d}-{:02d} {:02d}:{:02d}:{:02d}, 温度={:.2f}°C, OSF=0, INT={}".format(
+            tag, dt[0], dt[1], dt[2], dt[4], dt[5], dt[6], temp, int_val
         )
-        return {
-            "status": status,
-            "detected": True,
-            "initialized": initialized_now,
-            "i2c_addrs": hex_addrs,
-            "ctrl_hex": "0x{:02X}".format(ctrl),
-            "status_hex": "0x{:02X}".format(st),
-            "datetime": list(dt),
-            "temp_c": dec["temp_c"],
-            "osf": dec["osf"],
-            "int_pin": int_val,
-            "detail": detail,
-        }
+    except (OSError, ValueError) as exc:
+        status = "WARN"
+        flag = "?" if st is None else int(bool(st & 0x80))
+        detail = "DS323x(0x68) {}，OSF={}，未同步内部时钟".format(exc, flag)
 
-    internal_dt = RTC().datetime()
     return {
-        "status": "SKIP",
-        "detected": False,
-        "initialized": False,
+        "status": status,
+        "detected": detected,
+        "initialized": initialized,
         "i2c_addrs": hex_addrs,
-        "datetime": list(internal_dt),
-        "detail": "未接入外置 DS3231/DS3232 (0x68)，内置 RTC 可用",
+        "ctrl_hex": "0x{:02X}".format(ctrl) if ctrl is not None else None,
+        "status_hex": "0x{:02X}".format(st) if st is not None else None,
+        "datetime": list(dt) if _valid_datetime(dt) else None,
+        "temp_c": temp,
+        "osf": bool(st & 0x80) if st is not None else None,
+        "int_pin": int_val,
+        "detail": detail,
     }
 
 
@@ -492,7 +535,7 @@ def check_fan(duties=(0, 35, 70), settle_ms=1200, sample_ms=600):
     pwm = PWM(Pin(PIN_FAN_PWM))
     pwm.freq(PWM_FREQ_HZ)
     pwm.duty_u16(0)
-    tach = Pin(PIN_FAN_TACH, Pin.IN, Pin.PULL_UP)
+    tach = Pin(PIN_FAN_TACH, Pin.IN, pull=None)
 
     cnt = [0]
 

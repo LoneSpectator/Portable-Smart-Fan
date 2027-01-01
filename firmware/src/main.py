@@ -25,7 +25,7 @@ def main():
     """Initialize hardware drivers and run the 50 Hz active / 20 Hz standby loop."""
     store = ConfigStore()
     store.load()
-    # Cold power-on / reset always starts OFF / Standby (12V stays on via internal UPS)
+    # Cold power-on / reset always starts OFF / Standby.
     store.state["on"] = False
 
     sw1 = Pin(PIN_BTN_PWR_MODE, Pin.IN, Pin.PULL_UP)
@@ -41,17 +41,18 @@ def main():
     rtc.detect()
     rgb = RgbIndicator()
     rgb.init_hardware()
-    ble = BleUartService(store, engine, scheduler, calibrator, rtc, rgb)
+    ble = BleUartService(store, engine, scheduler, calibrator, rtc, rgb, fan=fan)
     ble.init_hardware()
     ble.init_module()
 
     now_ms = time.ticks_ms()
-    last_sec_ms = now_ms
     rgb.notify_activity(now_ms)
 
     while True:
         now_ms = time.ticks_ms()
         dt = rtc.get_datetime(now_ms)
+        if not rtc.synced:
+            dt = None  # Keep elapsed-time countdowns independent of clock validity.
 
         # 1. Sample dual physical buttons (active-LOW)
         events = buttons.update(sw1.value() == 0, sw2.value() == 0, now_ms)
@@ -59,12 +60,7 @@ def main():
             rgb.notify_activity(now_ms)
             for ev in events:
                 if ev == EVT_POWER_TOGGLE:
-                    new_on = engine.toggle_power(now_ms)
-                    scheduler.cancel_countdown()
-                    if not new_on and calibrator.is_running:
-                        cal_ev = calibrator.cancel()
-                        if cal_ev:
-                            ble.send_event(cal_ev)
+                    ble.set_power(not store.state["on"], now_ms, manual=True)
                     ble.send_state()
                 elif ev == EVT_NEXT_MODE:
                     if store.state["on"]:
@@ -77,25 +73,26 @@ def main():
                 elif ev == EVT_BLE_PAIR:
                     ble.enter_pairing_mode(now_ms)
 
-        # 2. Evaluate countdown & schedules once per elapsed second
-        sec_diff = time.ticks_diff(now_ms, last_sec_ms)
-        if sec_diff >= 1000:
-            elapsed_s = sec_diff // 1000
-            last_sec_ms = time.ticks_add(last_sec_ms, elapsed_s * 1000)
-            sched_pwr, sched_dirty = scheduler.tick_second(elapsed_s, dt, store.state["on"])
-            if sched_dirty:
-                store.mark_dirty(now_ms)
-                ble.send_event(ble.build_scheds_frame())
-            if sched_pwr is not None and sched_pwr != store.state["on"]:
-                engine.set_power(sched_pwr, now_ms)
-                rgb.notify_activity(now_ms)
-                ble.send_state()
+        # 2. Wall-clock schedules and monotonic countdowns have separate clocks.
+        sched_pwr, sched_dirty = scheduler.poll(now_ms, dt, store.state["on"])
+        if sched_pwr is not None and sched_pwr != store.state["on"]:
+            ble.set_power(sched_pwr, now_ms)
+            rgb.notify_activity(now_ms)
+            ble.send_state()
+        if sched_dirty:
+            store.mark_dirty(now_ms)
+            ble.send_event(ble.build_scheds_frame())
 
         # 3. Drive fan PWM / MOSFET, read TACH RPM, and check stall / calibration
         rpm = fan.read_rpm(now_ms)
         stalled = False
         logical_pct = 0.0
-        if calibrator.is_running:
+        if not store.state["on"]:
+            # Standby has priority even if a stale sweep is still marked active.
+            fan.power_off()
+            if calibrator.is_running:
+                ble.send_event(calibrator.cancel())
+        elif calibrator.is_running:
             pwm_ovr, cal_ev = calibrator.step(rpm, now_ms)
             if pwm_ovr is not None:
                 fan.set_raw_pwm(pwm_ovr, force_power_on=True)
@@ -105,14 +102,12 @@ def main():
                 if cal_ev.get("st") in ("done", "err", "cancel"):
                     rgb.notify_activity(now_ms)
                     ble.send_state()
-        elif store.state["on"]:
+        else:
             logical_pct = engine.compute_logical_speed(now_ms)
             applied_pwm = fan.set_logical_speed(logical_pct, store.state["fan"], now_ms)
             stalled = fan.detect_stall(
                 applied_pwm, rpm, now_ms, min_pwm=store.state["fan"].get("minPwm", 20)
             )
-        else:
-            fan.power_off()
 
         # 4. Poll WS-B01 UART1 BLE commands & 2 Hz telemetry
         pairing = ble.is_pairing(now_ms)

@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { JsonLineAssembler, chunkUtf8Bytes } from '../services/bleClient';
+import type { OnceSchedule } from '../types/fan';
 import {
   DUR_OPTIONS,
   computeNearestAction,
   daysToMask,
   formatDaysMask,
   formatNearestAction,
+  getTimerStatus,
   maskToDays,
   secondsToDurIndex,
 } from '../utils/timerUtils';
@@ -36,6 +38,41 @@ describe('BLE chunking and line reassembly', () => {
 });
 
 describe('Timer durations and schedule formatting', () => {
+  it('shows only the countdown when clock loss invalidates cached and local schedules', () => {
+    const now = new Date(2027, 0, 1, 8, 0);
+    const task: OnceSchedule = { id: 1, en: 1, t: 0, act: 0, hm: [8, 1], days: 0 };
+    const paused = getTimerStatus({ rtcSync: 0, cd: [120, 1] }, [], [60, 0], now);
+    expect(paused.clockWarning).toMatch(/定时已暂停.*倒计时不受影响/);
+    expect(paused.nearestText).toBe('2m 后开机');
+    expect(getTimerStatus({ rtcSync: 0, cd: [0, 1] }, [task], null, now).nearestText).toBeNull();
+  });
+
+  it('honors an explicit null action and only estimates for missing legacy telemetry', () => {
+    const now = new Date(2027, 0, 1, 8, 0);
+    const task: OnceSchedule = { id: 1, en: 1, t: 0, act: 0, hm: [8, 1], days: 0 };
+    expect(getTimerStatus({ rtcSync: 1, cd: [0, 0] }, [task], null, now).nearestText).toBeNull();
+    expect(getTimerStatus({ rtcSync: 0, cd: [120, 1] }, [task], null, now).nearestText).toBeNull();
+    expect(getTimerStatus({ cd: [0, 0] }, [task], undefined, now).nearestText).toBe('1m 后关机');
+    const unconfirmed = getTimerStatus({ rtcSync: 1, cd: [0, 0] }, [task], undefined, now, 'timeout');
+    expect(unconfirmed.clockWarning).toMatch(/未收到校时确认/);
+    expect(unconfirmed.clockWarning).not.toMatch(/暂停/);
+    expect(unconfirmed.nearestText).toBeNull();
+    const paused = getTimerStatus({ rtcSync: 0, cd: [120, 1] }, [task], [60, 0], now, 'timeout');
+    expect(paused.clockWarning).toMatch(/未收到校时确认.*暂停/);
+    expect(paused.nearestText).toBe('2m 后开机');
+  });
+
+  it('distinguishes a rejected sync from clock loss and supports older firmware', () => {
+    const now = new Date(2027, 0, 1, 8, 0);
+    const rejected = getTimerStatus({ rtcSync: 1, timeOk: 0, cd: [0, 0] }, [], [60, 0], now);
+    expect(rejected.clockWarning).toMatch(/上次校时失败/);
+    expect(rejected.clockWarning).not.toMatch(/暂停/);
+    expect(rejected.nearestText).toBe('1m 后关机');
+    expect(getTimerStatus({ rtcSync: 1, timeOk: 1, cd: [0, 0] }, [], null, now).clockWarning).toBeNull();
+    expect(getTimerStatus({ rtcSync: 1, cd: [0, 0] }, [], null, now).clockWarning).toBeNull();
+    expect(getTimerStatus({ cd: [0, 0] }, [], [60, 0], now).nearestText).toBe('1m 后关机');
+  });
+
   it('builds exact DUR_OPTIONS (0-59s, 1-59m, 1h..23h45m every 15m)', () => {
     expect(DUR_OPTIONS.length).toBe(211);
     expect(DUR_OPTIONS[0]).toEqual({ value: 0, label: '0 秒' });

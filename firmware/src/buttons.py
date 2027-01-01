@@ -51,7 +51,7 @@ class DualButtonController:
         self._pwr_down_ms = None
         self._gear_down_ms = None
         self._chord_start_ms = None
-        self._chord_fired = False
+        self._chord_armed = False
         self._pwr_long_fired = False
         self._suppress_until_all_up = False
 
@@ -93,33 +93,41 @@ class DualButtonController:
             self._pwr_down_ms = None
             self._gear_down_ms = None
             self._chord_start_ms = None
-            self._chord_fired = False
+            self._chord_armed = False
             self._pwr_long_fired = False
             self._suppress_until_all_up = False
             return events
 
         # Detect simultaneous dual-button press within chord window
         if pwr and gear:
-            if self._chord_start_ms is None:
-                if (
-                    self._pwr_down_ms is not None
-                    and self._gear_down_ms is not None
-                    and abs(_ticks_diff(self._pwr_down_ms, self._gear_down_ms)) <= self.chord_window_ms
-                ):
-                    self._chord_start_ms = now_ms
-                    self._suppress_until_all_up = True
             if (
-                self._chord_start_ms is not None
-                and not self._chord_fired
-                and _ticks_diff(now_ms, self._chord_start_ms) >= self.pair_long_ms
+                not self._suppress_until_all_up
+                and self._pwr_down_ms is not None
+                and self._gear_down_ms is not None
+                and abs(_ticks_diff(self._pwr_down_ms, self._gear_down_ms)) <= self.chord_window_ms
             ):
-                self._chord_fired = True
+                self._chord_armed = True
                 self._suppress_until_all_up = True
+            if not self._chord_armed:
+                return events
+            # A release observed for just one poll may never become a
+            # debounced release. It still interrupts the continuous hold.
+            if not (self._raw_pwr and self._raw_gear):
+                self._chord_start_ms = None
+            elif self._chord_start_ms is None:
+                if (min(_ticks_diff(now_ms, self._pwr_change_ms),
+                        _ticks_diff(now_ms, self._gear_change_ms)) >= self.debounce_ms):
+                    self._chord_start_ms = now_ms
+            elif _ticks_diff(now_ms, self._chord_start_ms) >= self.pair_long_ms:
+                self._chord_start_ms = None
+                self._chord_armed = False
                 events.append(EVT_BLE_PAIR)
             return events
 
-        # Single-button hold / partial release handling
+        # A debounced partial release breaks the hold. Re-arm only after both lift.
         if self._suppress_until_all_up:
+            self._chord_start_ms = None
+            self._chord_armed = False
             return events
 
         if pwr and not gear:

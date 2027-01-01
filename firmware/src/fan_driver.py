@@ -62,10 +62,12 @@ class FanDriver:
         self._pwm = PWM(Pin(self.pin_pwm))
         self._pwm.freq(self.pwm_freq)
         self._pwm.duty_u16(0)
-        self._tach = Pin(self.pin_tach, Pin.IN, Pin.PULL_UP)
+        # Rely on the external TACH pull-up, which can lose power in standby.
+        self._tach = Pin(self.pin_tach, Pin.IN, pull=None)
 
         def _on_tach_fall(_pin):
-            self._pulse_count += 1
+            if self.power_enabled:  # Ignore the falling edge when GP4 turns off.
+                self._pulse_count += 1
 
         self._tach.irq(trigger=Pin.IRQ_FALLING, handler=_on_tach_fall)
         if fan_profile:
@@ -81,10 +83,11 @@ class FanDriver:
             self._pwm.freq(self.pwm_freq)
 
     def _write_hw(self, duty_pct, pwr_on):
-        clamped = max(0.0, min(100.0, float(duty_pct)))
+        # With GP4 low always park GP2 low, independent of the running polarity.
+        clamped = max(0.0, min(100.0, float(duty_pct))) if pwr_on else 0.0
         self.power_enabled = bool(pwr_on)
         self.last_pwm = clamped
-        hw_duty = (100.0 - clamped) if self._invert else clamped
+        hw_duty = (100.0 - clamped) if self._invert and pwr_on else clamped
         u16 = int(hw_duty * 65535.0 / 100.0)
         if self._pwr is not None:
             self._pwr.value(1 if self.power_enabled else 0)

@@ -1,12 +1,14 @@
 """Hardware pinout, mode definitions, fan presets, and default state schema for RP2040-BLE."""
 
+FIRMWARE_VERSION = "1.0.1"
+
 # --- External Carrier Pins (from 14 exposed GPIOs on P1) ---
-PIN_RTC_SDA = 0        # GP0 -> Optional DS3231/DS3232 CR1220 module SDA (I2C0)
-PIN_RTC_SCL = 1        # GP1 -> Optional DS3231/DS3232 CR1220 module SCL (I2C0)
-PIN_FAN_PWM = 2        # GP2 -> 5V open-drain buffer -> 4-pin fan Pin 4 (PWM)
-PIN_FAN_TACH = 3       # GP3 <- 4-pin fan Pin 3 (TACH, 2.2k pull-up to 3V3)
+PIN_RTC_SDA = 0        # GP0 <-> optional DS323x module, I2C0 SDA
+PIN_RTC_SCL = 1        # GP1 -> DS323x I2C0 SCL
+PIN_FAN_PWM = 2        # GP2 -> U2 SN74LVC1G07 (3V3, open drain) -> fan Pin 4 (PWM)
+PIN_FAN_TACH = 3       # GP3 <- TACH, external 2.2k pull-up (R5)
 PIN_FAN_PWR_EN = 4     # GP4 -> High-side >=2A 12V P-MOSFET switch enable
-PIN_RTC_INT = 5        # GP5 <- Optional DS3231/DS3232 INT active-LOW wake interrupt
+PIN_RTC_INT = 5        # GP5 <- DS323x INT active-LOW
 # GP6 is spare; the design reuses the onboard RP2040-BLE WS2812B LED on GP16.
 PIN_BTN_PWR_MODE = 7   # GP7 <- Power (long >=3s) / Mode cycle (short) / Wake
 PIN_BTN_GEAR = 8       # GP8 <- Gear step (short) / Chord >=2.5s BLE pair

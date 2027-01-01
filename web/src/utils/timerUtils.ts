@@ -1,4 +1,4 @@
-import type { ScheduleItem } from '../types/fan';
+import type { ClockSyncPhase, FanStateSnapshot, ScheduleItem, TelemetryFrame } from '../types/fan';
 
 export interface WheelOption {
   value: number;
@@ -222,6 +222,35 @@ export function computeNearestAction(
   }
 
   return Number.isFinite(bestSec) ? [bestSec, bestAct] : null;
+}
+
+/** An untrusted clock suspends schedules, even if old telemetry still lists one. */
+export function getTimerStatus(
+  state: Pick<FanStateSnapshot, 'rtcSync' | 'timeOk' | 'cd'>,
+  scheds: ScheduleItem[],
+  reported: TelemetryFrame['nxt'],
+  now: Date,
+  clockSync: ClockSyncPhase = 'idle',
+) {
+  if (state.rtcSync === 0) {
+    let reason = '风扇时钟未同步';
+    if (clockSync === 'timeout') reason = '未收到校时确认';
+    else if (state.timeOk === 0) reason = '校时失败';
+    return {
+      clockWarning: reason + '，单次和循环定时已暂停。倒计时不受影响。',
+      nearestText: reported === null ? null : formatNearestAction(state.cd),
+    };
+  }
+  // Only the demo and older devices missing nxt may use a local estimate.
+  let nearest = reported;
+  if (nearest === undefined) {
+    nearest = clockSync === 'idle' ? computeNearestAction(state.cd, scheds, now) : state.cd;
+  }
+  let clockWarning = null;
+  if (clockSync === 'timeout') clockWarning = '未收到校时确认，请重试。倒计时不受影响。';
+  else if (clockSync === 'pending') clockWarning = '正在等待风扇确认时间。';
+  else if (state.timeOk === 0) clockWarning = '上次校时失败，定时仍按风扇当前时间运行。';
+  return { clockWarning, nearestText: formatNearestAction(nearest) };
 }
 
 export function formatCountdownClock(sec: number): string {

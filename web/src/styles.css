@@ -687,6 +687,11 @@ input[type="range"] {
 }
 
 /* 定时列表 */
+.clock-warning {
+  align-items: center;
+  margin-bottom: 10px;
+}
+
 .add-icon-btn {
   width: 26px;
   height: 26px;

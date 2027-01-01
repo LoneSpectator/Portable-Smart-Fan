@@ -1,6 +1,7 @@
 export type FanModeId = 0 | 1 | 2 | 3;
 
 export type LedMode = 'always' | 'sleep';
+export type ClockSyncPhase = 'idle' | 'pending' | 'timeout';
 
 export type CurvePoint = [number, number];
 
@@ -50,7 +51,8 @@ export interface FanStateSnapshot {
   fan: FanProfileSummary;
   standbyBle: 0 | 1;
   cd: [number, 0 | 1]; // [rem_s, act]
-  rtcSync: 0 | 1;
+  rtcSync?: 0 | 1; // Trust in the fan's current wall clock.
+  timeOk?: 0 | 1; // Result of the latest time command, absent on older firmware.
   name: string;
 }
 
@@ -62,7 +64,8 @@ export interface TelemetryFrame {
   rpm: number;
   stall: 0 | 1;
   cd: [number, 0 | 1];
-  nxt: [number, 0 | 1] | null;
+  rtcSync?: 0 | 1; // Newer firmware repeats clock trust on every notification.
+  nxt?: [number, 0 | 1] | null; // null explicitly means no scheduled action.
 }
 
 export interface CalibrationEvent {

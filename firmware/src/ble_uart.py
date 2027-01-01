@@ -39,13 +39,14 @@ class BleUartService:
       streaming 2 Hz telemetry notifications.
     """
 
-    def __init__(self, store, engine, scheduler, calibrator=None, rtc=None, rgb=None):
+    def __init__(self, store, engine, scheduler, calibrator=None, rtc=None, rgb=None, fan=None):
         self.store = store
         self.engine = engine
         self.scheduler = scheduler
         self.calibrator = calibrator
         self.rtc = rtc
         self.rgb = rgb
+        self.fan = fan
 
         self.uart_id = PIN_BLE_UART_ID
         self.baud = BLE_BAUD_RATE
@@ -61,6 +62,7 @@ class BleUartService:
         self.pairing_until_ms = None
         self._pending_rename = None
         self._last_tele_ms = 0
+        self._reported_rtc_sync = False
         self._last_standby_radio = None
         self._out_log = None  # Optional test hook list
 
@@ -200,13 +202,31 @@ class BleUartService:
         return {"t": "scheds", "list": self.store.state.get("scheds", [])}
 
     def send_full_sync(self):
-        self._emit_frame(self.build_state_frame())
+        self.send_state()
         for slot_num in range(1, 5):
             self._emit_frame(self.build_curve_frame(slot_num))
         self._emit_frame(self.build_scheds_frame())
 
-    def send_state(self):
-        self._emit_frame(self.build_state_frame())
+    def send_state(self, time_ok=None, seq=None):
+        frame = self.build_state_frame()
+        if time_ok is not None:
+            # A rejected sync can leave the existing clock trustworthy.
+            frame["timeOk"] = 1 if time_ok else 0
+            if type(seq) is int and 1 <= seq <= 65535:
+                frame["seq"] = seq
+        self._reported_rtc_sync = bool(frame["rtcSync"])
+        self._emit_frame(frame)
+
+    def set_power(self, on, now_ms, manual=False):
+        """Apply button, BLE and timer transitions before sending any notifications."""
+        self.engine.set_power(on, now_ms)
+        if manual:
+            self.scheduler.cancel_countdown()
+        if not on:
+            if self.fan is not None:
+                self.fan.power_off()
+            if self.calibrator is not None and self.calibrator.is_running:
+                self.send_event(self.calibrator.cancel())
 
     def _next_sched_id(self):
         existing = [int(x.get("id", 0)) for x in self.store.state.get("scheds", [])]
@@ -229,9 +249,8 @@ class BleUartService:
             return
 
         if cmd == "time":
-            if self.rtc is not None and "dt" in msg:
-                self.rtc.set_datetime(msg["dt"])
-            self.send_state()
+            ok = self.rtc is not None and self.rtc.set_datetime(msg.get("dt"))
+            self.send_state(time_ok=ok, seq=msg.get("seq"))
             return
 
         # User-triggered control commands wake sleep LED
@@ -240,8 +259,7 @@ class BleUartService:
 
         if cmd == "pwr":
             want = bool(msg.get("on", False))
-            self.engine.set_power(want, now_ms)
-            self.scheduler.cancel_countdown()
+            self.set_power(want, now_ms, manual=True)
             self.send_state()
         elif cmd == "mode":
             m = msg.get("m", st["m"])
@@ -277,7 +295,7 @@ class BleUartService:
             if sec <= 0:
                 self.scheduler.cancel_countdown()
             else:
-                self.scheduler.start_countdown(sec, st["on"])
+                self.scheduler.start_countdown(sec, st["on"], now_ms)
             self.send_state()
         elif cmd == "sched_put":
             raw_item = msg.get("item")
@@ -333,8 +351,11 @@ class BleUartService:
                     self._emit_frame(ev)
         elif cmd == "sys":
             if msg.get("reset"):
-                self.scheduler.cancel_countdown()
+                # Park the outputs before the synchronous Flash write.
+                self.set_power(False, now_ms, manual=True)
                 new_state = self.store.reset_factory()
+                if self.fan is not None:
+                    self.fan.apply_profile(new_state["fan"])
                 self._pending_rename = new_state["name"]
                 self.send_full_sync()
                 return
@@ -416,9 +437,17 @@ class BleUartService:
 
         if connected and self.notify_ready and _ticks_diff(now_ms, self._last_tele_ms) >= 500:
             self._last_tele_ms = now_ms
+            # A time or power command may have changed the state during this poll.
+            if self.rtc is not None:
+                dt = self.rtc.get_datetime(now_ms) if self.rtc.synced else None
+                if self._reported_rtc_sync and not self.rtc.synced:
+                    self.send_state()
+            if not self.store.state["on"]:
+                logical_pct, rpm, stalled = 0, 0, False
             nxt = self.scheduler.compute_nearest_action(dt, self.store.state["on"])
             self._emit_frame({
                 "t": "tele",
+                "rtcSync": 1 if (self.rtc and self.rtc.synced) else 0,
                 "on": 1 if self.store.state["on"] else 0,
                 "m": int(self.store.state["m"]),
                 "g": int(self.engine.current_gear()),

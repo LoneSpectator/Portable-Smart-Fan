@@ -106,6 +106,7 @@ def main() -> int:
             "ble_init = ble.init_module()\n"
             "stat = os.statvfs('/')\n"
             "print('SMOKE_JSON:' + json.dumps({\n"
+            "    'firmware': config.FIRMWARE_VERSION,\n"
             "    'name': st.state['name'],\n"
             "    'on': st.state['on'],\n"
             "    'mode': st.state['m'],\n"
