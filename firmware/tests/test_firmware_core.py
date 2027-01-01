@@ -270,21 +270,23 @@ class TestFanDriverRgbAndBle(unittest.TestCase):
             ble.feed_bytes(b"OK\r\nER+7\r\n", 100)
             self.assertFalse(ble.notify_ready)
 
-            # sync enables notify_ready and emits state + 4 curves + scheds
-            ble.feed_bytes(b'{"cmd":"sync"}\n', 200)
+            # A UART read may end mid-command or contain several complete lines.
+            ble.feed_bytes(b'OK\r\n{"cmd":"sy', 180)
+            self.assertFalse(ble.notify_ready)
+            ble.feed_bytes(b'nc"}\n{"cmd":"fa', 200)
             self.assertTrue(ble.notify_ready)
             types = [f["t"] for f in ble._out_log]
             self.assertEqual(types, ["state", "curve", "curve", "curve", "curve", "scheds"])
+            ble.feed_bytes(b'n","stopCut":1}\n', 220)
+            self.assertTrue(st.state["fan"]["stopCut"])
 
-            # Write curve slot 1 and toggle stopCut
+            # Write curve slot 1
             ble.feed_bytes(
                 json.dumps({"cmd": "curve", "slot": 1, "data": {"per": 12, "pts": [[0, 20], [100, 80]]}}).encode()
                 + b"\n",
                 300,
             )
             self.assertEqual(st.state["curves"][0]["per"], 12)
-            ble.feed_bytes(b'{"cmd":"fan","stopCut":1}\n', 350)
-            self.assertTrue(st.state["fan"]["stopCut"])
 
             # ER+7 drops notify_ready back to False
             ble.feed_bytes(b"ER+7\r\n", 400)

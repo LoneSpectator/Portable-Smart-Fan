@@ -4,9 +4,11 @@
 
 - **模组**：Waveshare RP2040-BLE 板载 `WS-B01`（`KT6368A`，蓝牙 5.1 双模串口模组，`115200 bps`）
 - **GATT 服务 UUID**：`0xFFF0` (`0000fff0-0000-1000-8000-00805f9b34fb`)
-- **特征值**：
-  - `0xFFF1`（Notify）：MCU → 手机端状态、曲线、定时列表、标定与 `2 Hz` 遥测
-  - `0xFFF2`（Write / Write Without Response）：手机端 → MCU 下发指令
+- **默认特征值**（[微雪 RP2040-BLE 用户手册 V1.1，第 10–11 页](https://www.waveshare.net/w/upload/4/4a/RP2040-BLE_%E7%94%A8%E6%88%B7%E6%89%8B%E5%86%8C_V1.1.pdf#page=10)）
+  - `0xFFF1`（Notify / Write Without Response）用于订阅主控状态、曲线、定时列表、标定和 `2 Hz` 遥测。
+  - `0xFFF2`（Read / Notify）默认不可写。
+  - `0xFFF3`（Write Without Response）用于手机向主控下发指令。
+- **建立连接**时，网页先按特征属性过滤可用通道，优先订阅 `FFF1` 并写入 `FFF3`。订阅成功后发送 `sync`，收到 `state` 帧再发送 `time` 并启用控制区。若 4 秒内未收到状态，网页会断开并提示检查主控固件。
 - **帧格式**：换行符 `\n` (`0x0A`) 结尾的紧凑 UTF-8 JSON，手机端按 `<= 20 Bytes` 切片串行发送。
 - **`WS-B01` 关键安全规则**：
   1. 严禁发送 `AT+CT`（会修改串口波特率）。

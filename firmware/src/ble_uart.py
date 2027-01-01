@@ -379,7 +379,8 @@ class BleUartService:
             if nl < 0:
                 break
             raw = bytes(self._rx_buf[:nl])
-            del self._rx_buf[: nl + 1]
+            # MicroPython bytearray supports slicing, but not slice deletion.
+            self._rx_buf = self._rx_buf[nl + 1 :]
             try:
                 text = raw.decode("utf-8", "ignore")
             except Exception:

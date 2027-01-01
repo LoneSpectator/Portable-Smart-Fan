@@ -191,6 +191,7 @@ export function App() {
     }
     if (connected) {
       await clientRef.current?.disconnect();
+      clientRef.current = null;
       setConnected(false);
       setModalOpen(false);
       return;
@@ -208,19 +209,20 @@ export function App() {
       const client = new BleFanClient({
         onFrame: handleIncomingFrame,
         onDisconnect: () => {
+          clientRef.current = null;
           setConnected(false);
           setModalOpen(false);
         },
       });
       clientRef.current = client;
-      const devName = await client.connect();
-      setState((prev) => ({ ...prev, name: devName || prev.name }));
-      setNameDraft(devName || 'SmartFan');
+      // The initial state frame already supplied the name, even if the OS cached an older one.
+      await client.connect();
       setConnected(true);
       pokeLed();
     } catch (err) {
+      clientRef.current = null;
       const text = err instanceof Error ? err.message : '连接已取消或失败';
-      if (!/cancelled|canceled/i.test(text)) {
+      if (!(err instanceof DOMException && /cancelled|canceled/i.test(text))) {
         setBanner({ kind: 'error', text });
       }
     } finally {

@@ -94,6 +94,13 @@ def main() -> int:
             "rtc_ext = rtc.detect()\n"
             "rgb = rgb_led.RgbIndicator()\n"
             "rgb.init_hardware()\n"
+            # Exercise the real MicroPython parser before attaching the hardware UART.
+            "probe = ble_uart.BleUartService(st, eng, sch)\n"
+            "probe._out_log = []\n"
+            "probe.feed_bytes(b'{\"cmd\":\"sync\"}\\n', 0)\n"
+            "if [f['t'] for f in probe._out_log] != ['state', 'curve', 'curve', 'curve', 'curve', 'scheds']:\n"
+            "    raise RuntimeError('BLE sync failed')\n"
+            "del probe\n"
             "ble = ble_uart.BleUartService(st, eng, sch, cal, rtc, rgb)\n"
             "ble.init_hardware()\n"
             "ble_init = ble.init_module()\n"

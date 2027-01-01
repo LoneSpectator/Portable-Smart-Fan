@@ -6,12 +6,12 @@
 
 export const BLE_SERVICE_FFF0 = 0xfff0;
 export const BLE_CHAR_NOTIFY_UUID = '0000fff1-0000-1000-8000-00805f9b34fb';
-export const BLE_CHAR_WRITE_UUID = '0000fff2-0000-1000-8000-00805f9b34fb';
+export const BLE_CHAR_WRITE_UUID = '0000fff3-0000-1000-8000-00805f9b34fb';
+const SYNC_TIMEOUT_MS = 4000;
 
 const AT_PREFIXES = ['OK', 'ER+', 'TM+', 'TD+', 'TB+', 'TN+', 'T4+', 'TS+'];
 
 const encoder = new TextEncoder();
-const decoder = new TextDecoder('utf-8');
 
 /** Split a string into <= maxBytes UTF-8 Uint8Array slices (safe for multi-byte chars). */
 export function chunkUtf8Bytes(text: string, maxBytes = 20): Uint8Array[] {
@@ -26,9 +26,10 @@ export function chunkUtf8Bytes(text: string, maxBytes = 20): Uint8Array[] {
 /** Stateful newline-delimited JSON line reassembler ignoring WS-B01 AT chatter. */
 export class JsonLineAssembler {
   private buffer = '';
+  private decoder = new TextDecoder('utf-8');
 
   push(chunk: Uint8Array): string[] {
-    this.buffer += decoder.decode(chunk, { stream: true });
+    this.buffer += this.decoder.decode(chunk, { stream: true });
     if (this.buffer.length > 4096) {
       this.buffer = '';
       return [];
@@ -49,6 +50,7 @@ export class JsonLineAssembler {
 
   reset(): void {
     this.buffer = '';
+    this.decoder.decode();
   }
 }
 
@@ -68,6 +70,7 @@ export class BleFanClient {
   private callbacks: BleFanCallbacks;
   private assembler = new JsonLineAssembler();
   private writeQueue: Promise<void> = Promise.resolve();
+  private pendingSync?: { resolve: () => void; reject: (error: Error) => void };
   private boundNotify = (ev: Event) => this.handleNotification(ev);
   private boundDisconnect = () => this.handleDisconnect();
 
@@ -84,25 +87,46 @@ export class BleFanClient {
     if (!ch.value) return;
     const view = new Uint8Array(ch.value.buffer, ch.value.byteOffset, ch.value.byteLength);
     for (const line of this.assembler.push(view)) {
+      if (this.pendingSync) {
+        try {
+          if (JSON.parse(line)?.t === 'state') this.pendingSync.resolve();
+        } catch {
+          continue;
+        }
+      }
       this.callbacks.onFrame(line);
     }
   }
 
   private handleDisconnect(): void {
-    this.cleanupListeners();
+    this.clearConnection();
+    this.callbacks.onDisconnect();
+  }
+
+  private clearConnection(): void {
+    this.notifyChar?.removeEventListener('characteristicvaluechanged', this.boundNotify);
+    this.device?.removeEventListener('gattserverdisconnected', this.boundDisconnect);
+    this.pendingSync?.reject(new Error('蓝牙连接已断开'));
     this.device = null;
     this.notifyChar = null;
     this.writeChar = null;
     this.assembler.reset();
-    this.callbacks.onDisconnect();
   }
 
-  private cleanupListeners(): void {
-    if (this.notifyChar) {
-      this.notifyChar.removeEventListener('characteristicvaluechanged', this.boundNotify);
-    }
-    if (this.device) {
-      this.device.removeEventListener('gattserverdisconnected', this.boundDisconnect);
+  private async syncState(): Promise<void> {
+    // A successful Write Without Response only confirms queuing on the phone.
+    // Arm the listener before sending so a fast UART reply cannot be lost.
+    const state = new Promise<void>((resolve, reject) => {
+      this.pendingSync = { resolve, reject };
+    });
+    const timer = setTimeout(() => {
+      this.pendingSync?.reject(new Error('主控未返回状态，请检查主控固件是否已更新并正常运行'));
+    }, SYNC_TIMEOUT_MS);
+    try {
+      await Promise.all([this.sendCommand({ cmd: 'sync' }), state]);
+    } finally {
+      clearTimeout(timer);
+      this.pendingSync = undefined;
     }
   }
 
@@ -123,32 +147,44 @@ export class BleFanClient {
     this.device = device;
     device.addEventListener('gattserverdisconnected', this.boundDisconnect);
 
-    const server = await device.gatt?.connect();
-    if (!server) {
-      throw new Error('无法连接到设备 GATT 服务');
+    let step = '连接蓝牙设备';
+    try {
+      const server = await device.gatt?.connect();
+      if (!server) throw new Error('设备不支持 GATT');
+      step = '查找服务 FFF0';
+      const service = await server.getPrimaryService(BLE_SERVICE_FFF0);
+      step = '查找蓝牙收发通道';
+      const chars = await service.getCharacteristics();
+      // WS-B01: FFF1 is bidirectional, FFF2 is Read + Notify, FFF3 is dedicated TX from the phone.
+      const notifiable = chars.filter((c) => c.properties.notify || c.properties.indicate);
+      const writable = chars.filter((c) => c.properties.writeWithoutResponse || c.properties.write);
+      const notify = notifiable.find((c) => c.uuid.toLowerCase() === BLE_CHAR_NOTIFY_UUID) ?? notifiable[0];
+      const write = writable.find((c) => c.uuid.toLowerCase() === BLE_CHAR_WRITE_UUID) ?? writable[0];
+      if (!notify) throw new Error('FFF0 服务没有可订阅的通知通道');
+      if (!write) throw new Error('FFF0 服务没有可写的指令通道');
+
+      this.notifyChar = notify;
+      this.writeChar = write;
+      step = `订阅通知 ${notify.uuid.slice(4, 8).toUpperCase()}`;
+      notify.addEventListener('characteristicvaluechanged', this.boundNotify);
+      await notify.startNotifications();
+
+      const writeId = write.uuid.slice(4, 8).toUpperCase();
+      step = `同步风扇状态（写入 ${writeId}）`;
+      await this.syncState();
+      step = `校时（写入 ${writeId}）`;
+      await this.syncTime();
+      if (!this.device?.gatt?.connected) throw new Error('蓝牙连接已断开');
+      return device.name || 'SmartFan';
+    } catch (error) {
+      this.clearConnection();
+      if (device.gatt?.connected) device.gatt.disconnect();
+      const detail = error instanceof Error ? error.message : String(error);
+      throw new Error(`${step}失败：${detail}`, { cause: error });
     }
-    const service = await server.getPrimaryService(BLE_SERVICE_FFF0);
-    const chars = await service.getCharacteristics();
+  }
 
-    this.notifyChar =
-      chars.find((c) => c.uuid.toLowerCase() === BLE_CHAR_NOTIFY_UUID) ??
-      chars.find((c) => c.properties.notify || c.properties.indicate) ??
-      null;
-    this.writeChar =
-      chars.find((c) => c.uuid.toLowerCase() === BLE_CHAR_WRITE_UUID) ??
-      chars.find((c) => c.properties.writeWithoutResponse || c.properties.write) ??
-      null;
-
-    if (!this.notifyChar || !this.writeChar) {
-      throw new Error('未找到透传串口特征值 (0xFFF1 / 0xFFF2)');
-    }
-
-    this.assembler.reset();
-    this.notifyChar.addEventListener('characteristicvaluechanged', this.boundNotify);
-    await this.notifyChar.startNotifications();
-
-    // Auto sync state & silently push local phone time to DS323x / internal RTC
-    await this.sendCommand({ cmd: 'sync' });
+  private async syncTime(): Promise<void> {
     const now = new Date();
     const wday0Mon = (now.getDay() + 6) % 7;
     await this.sendCommand({
@@ -163,8 +199,6 @@ export class BleFanClient {
         now.getSeconds(),
       ],
     });
-
-    return device.name || 'SmartFan';
   }
 
   async disconnect(): Promise<void> {
@@ -176,24 +210,21 @@ export class BleFanClient {
         // ignore if already disconnected
       }
     }
-    this.cleanupListeners();
+    this.clearConnection();
     if (dev?.gatt?.connected) {
       dev.gatt.disconnect();
     }
-    this.device = null;
-    this.notifyChar = null;
-    this.writeChar = null;
-    this.assembler.reset();
   }
 
   sendCommand(payload: Record<string, unknown>): Promise<void> {
     const line = `${JSON.stringify(payload)}\n`;
     const chunks = chunkUtf8Bytes(line, 20);
+    const ch = this.writeChar;
     const task = async () => {
-      const ch = this.writeChar;
-      if (!ch || !this.device?.gatt?.connected) return;
       for (const chunk of chunks) {
-        if (!this.device?.gatt?.connected) return;
+        if (!ch || ch !== this.writeChar || !this.device?.gatt?.connected) {
+          throw new Error('蓝牙连接已断开');
+        }
         const copy = new Uint8Array(chunk);
         if (ch.properties.writeWithoutResponse) {
           await ch.writeValueWithoutResponse(copy);
