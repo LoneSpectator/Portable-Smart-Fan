@@ -6,7 +6,9 @@
 
 用嘉立创 EDA 专业版打开 [SmartFan-V3.eprj3](SmartFan-V3/SmartFan-V3.eprj3)。复制工程时请保留整个 `SmartFan-V3/` 目录。主图是 [Carrier_Main](SmartFan-V3/sch/Schematic1/Carrier_Main.esch2)，双层板是 [Carrier_V3](SmartFan-V3/pcb/Carrier_V3.epcb2)。
 
-从 [V2](../pcb/Portable-Smart-Fan-Carrier-v2.epro2) 沿接口方向加长 20 mm，删去 J_MOD 和 R_en1、R_en2。旧版的 Gerber、装配坐标和外壳长度不适用于这块板。主控和 J1 保留 V2 封装，按键保留孔位并加大焊环，J3 改用偏置导向弯针，针序相对板边翻转。3D 预览主要用于核对顶面的贴片布局。
+从 [V2](../pcb/Portable-Smart-Fan-Carrier-v2.epro2) 沿接口方向加长 20 mm，删去 J_MOD 和 R_en1、R_en2。旧版的 Gerber、装配坐标和外壳长度不适用于这块板。主控和 J1 保留 V2 封装，按键保留孔位并加大焊环，J3 改用偏置导向弯针，针序相对板边翻转。
+
+EDA 自带的 3D 预览主要用于核对顶面贴片布局。要查看主控、按键、弯针和电池装好后的样子，请看[双面装配渲染](render/README.md)，或下载 [USDZ 模型](render/SmartFan-V3.usdz) 和 [Blender 源文件](render/SmartFan-V3.blend)。
 
 ## 看图与装配
 

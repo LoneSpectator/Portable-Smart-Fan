@@ -2,7 +2,7 @@
 
 本目录管理 Waveshare RP2040-BLE 风扇底板的电路、结构和贴装资料。
 
-- **V3.0.0 打样定稿** · [100 × 25 mm 集成降压和 RTC](v3/README.md) · [嘉立创 EDA 专业版本地工程](v3/SmartFan-V3/SmartFan-V3.eprj3)
+- **V3.0.0 打样定稿** · [100 × 25 mm 集成降压和 RTC](v3/README.md) · [嘉立创 EDA 专业版工程目录](v3/SmartFan-V3/) · [3D 模型与装配渲染](v3/render/)
 - **V2 实测版** · [80 × 25 mm 模块方案](pcb/Portable-Smart-Fan-Carrier-v2.epro2) · 以下说明和旧版生产文件适用于 80 mm 板。
 
 ## 设计概况
