@@ -18,6 +18,9 @@ build/
 *.bin
 *.hex
 
+# 嘉立创 EDA 专业版本地自动备份
+/hardware/v3/*_backup/
+
 # KiCad temporary & backup files
 *-backups/
 fp-info-cache
